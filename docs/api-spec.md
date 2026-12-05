@@ -3,9 +3,9 @@
 Base URL (local): `http://127.0.0.1:8000`. Interactive OpenAPI docs are served at `/docs`.
 
 All request/response bodies are JSON. Amounts are always integer cents (`amount_cents`,
-`price_cents`, `balance_cents`); the one exception is the legacy `/webhooks/card-auth`
-payload's `amount` field, which mirrors a real card processor and is a decimal dollar
-amount (parsed as `Decimal`, not `float`, to avoid precision loss).
+`price_cents`, `balance_cents`). No route lets a caller choose what a purchase costs:
+`POST /purchase` and `/webhooks/card-auth` always charge the record's stored
+`price_cents`.
 
 ## Authentication
 
@@ -18,9 +18,20 @@ identically. The seeded dev client's key is `change-me` (`INTERNAL_API_KEY`), wh
 every example in this doc uses. Mutating financial routes stamp the resolved
 client's id onto what they create (`Authorization.created_by_client_id`) — a
 webhook-originated purchase is attributed to a distinct seeded system client,
-`processor-webhook`, since webhooks authenticate via signature instead. There's no
-per-caller role scoping yet — every active client can do everything an active
-client can do.
+`processor-webhook`, since webhooks authenticate via signature instead; a refund
+stamps `Settlement.reversed_by_client_id` the same way.
+
+Two clients are restricted, both checked in `require_api_key` and both refused
+with `403` (the key is valid, the request isn't allowed):
+
+- `mcp-agent` (`MCP_AGENT_API_KEY`) may only use `GET`/`HEAD`/`OPTIONS`.
+- `mcp-agent-writer` (`MCP_AGENT_WRITER_API_KEY`) exists only while
+  `ENABLE_MCP_WRITES=true` (default `false`). It may read, plus exactly
+  `POST /purchase` and `POST /purchases/{authorization_id}/refund`; any other write
+  is `403`. With the flag off it is never seeded, a leftover one is deactivated, and
+  its writes are refused at request time even before that.
+
+Every other active client can do everything an active client can do.
 
 ## Pagination
 
@@ -100,7 +111,11 @@ flag), and `created_at`.
 ## Payments
 
 ### `POST /purchase`
-Request: `{ "research_record_id": "<id>", "user_id": "<researcher user id>" }`
+Request: `{ "research_record_id": "<id>", "user_id": "<researcher user id>", "expected_price_cents": <optional int> }`
+
+`expected_price_cents` is a guard, not an amount: if it is given and the record's
+price is different, the purchase is refused with `400` ("Price changed ...") and
+nothing is written. The MCP `confirm_purchase` tool always sends the price it quoted.
 
 Requires an `Idempotency-Key` header (any client-generated unique string). Retrying
 with the same key returns the original response instead of creating a second
@@ -116,8 +131,14 @@ Returns a
 `PurchaseResult`: `authorization_id`, `settlement_id`, both statuses, the split
 breakdown, and the four posted `Transaction` rows.
 
-`400` if the record or user doesn't exist, or if the researcher/archive/platform
-ledger accounts are missing.
+`400` if the record or user doesn't exist, if `expected_price_cents` doesn't match,
+or if the researcher/archive/platform ledger accounts are missing.
+
+### `GET /records/{record_id}/quote`
+Requires `X-API-Key`. Returns what a purchase of the record would charge right now
+and how settlement would split it, computed by the same code settlement uses:
+`record_id`, `record_reference`, `title`, `price_cents`, `archive_cents`,
+`transcriptionist_cents`, `platform_cents`. Writes nothing. `404` for an unknown record.
 
 ### `GET /purchases/{authorization_id}`
 Returns the `Authorization` row (not the full settlement detail) — status,
@@ -132,10 +153,15 @@ affected balance back to its pre-purchase value. The original transactions
 are never mutated — only flagged `status: "reversed"` — and the settlement
 itself moves `settled` -> `reversed`. Returns a `RefundResult`:
 `authorization_id`, `settlement_id`, `settlement_status`, `refunded_cents`,
-`reason`, and the four new offsetting `Transaction` rows.
+`reason`, `reversed_by_client_id` (the caller's `ApiClient`), and the four new
+offsetting `Transaction` rows.
 
 No `Idempotency-Key` needed here — retrying after a successful refund finds
-the settlement no longer `settled` and gets `400`, not a second reversal.
+the settlement no longer `settled` and gets `400`, not a second reversal. Two
+refunds sent at the same moment can't both succeed either: the settlement row is
+locked (`SELECT ... FOR UPDATE`) and moved to `reversed` by a conditional
+`UPDATE ... WHERE status = 'settled'` before any entry is posted, so exactly one
+wins and the other gets `400`.
 
 `400` if the authorization doesn't exist, was never settled, or was already
 refunded.
@@ -166,8 +192,13 @@ for a cron or CI schedule to alert on. See
 ### `POST /webhooks/card-auth`
 Simulates an inbound event from a card processor:
 ```json
-{ "event_type": "card_authorization", "amount": 5.99, "record_id": "CENSUS-1880-004" }
+{ "event_type": "card_authorization", "record_id": "CENSUS-1880-004" }
 ```
+Requires the same `X-GenPay-Signature` header as `/webhooks/processor-events`
+(below): unsigned, tampered or older than 5 minutes is `401` before anything is
+read or written. There is no `amount`: the charge is always the record's
+`price_cents`, and a body that still carries `amount` (or any other unknown field)
+is `422`.
 `record_id` here is the human-facing `record_reference`, not the internal UUID.
 `user_id` is optional — if omitted, the first seeded `researcher`-role user is used.
 

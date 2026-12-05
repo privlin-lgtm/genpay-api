@@ -25,7 +25,7 @@ along the way — is in [docs/incidents.md](docs/incidents.md),
 uvicorn app.main:app --reload
 
 # Tests
-pytest                              # healthy: 136 passed, ~7s
+pytest                              # healthy: 188 passed, 2 skipped (Postgres-only concurrency tests), ~8s
 
 # Lint / type-check / architecture contracts (all run in CI)
 ruff check app/ tests/ alembic/ mcp_server/   # healthy: "All checks passed!"
@@ -63,15 +63,17 @@ loosen the contract.
 
 ### MCP server (`mcp_server/`)
 
-Read-only MCP server (8 tools, `mcp==2.3.0` `MCPServer`, stateless streamable
+MCP server (8 read-only tools, plus 3 write tools off by default; `mcp==2.3.0` `MCPServer`, stateless streamable
 HTTP or `--stdio`): `GENPAY_MCP_API_KEY=change-me-mcp python -m mcp_server`.
 It is an HTTP client of the API and must never import `app` (enforced by
 `tests/test_architecture.py`); give it its own Pydantic output models in
 `mcp_server/models.py` rather than reusing `app.schemas`. It authenticates as
 the seeded `mcp-agent` client (`MCP_AGENT_API_KEY`). Raise
 `mcp.server.mcpserver.exceptions.ToolError` for anything the model should
-read: any other exception reaches it only as "Error executing tool". No write
-or webhook tools yet. See [docs/mcp.md](docs/mcp.md).
+read: any other exception reaches it only as "Error executing tool". The write
+tools (`prepare_purchase`, `confirm_purchase`, `refund_purchase`) are registered
+only with `GENPAY_MCP_ENABLE_WRITES` on, call the API as `mcp-agent-writer`,
+and never take an amount. No webhook tools. See [docs/mcp.md](docs/mcp.md).
 
 ### Transaction boundary
 
@@ -81,6 +83,12 @@ Any exception anywhere during a request (including a deliberate
 `HTTPException`) rolls back everything written so far, so a purchase or
 ledger posting can never be left half-applied. Keep this pattern when adding
 new write paths: services/repositories flush, `get_db()` commits.
+
+To let one insert fail without losing the request's earlier writes, wrap it in
+`db.begin_nested()` (a SAVEPOINT), as both claims do. On SQLite that only works
+because `app/database/db.py::create_db_engine` emits `BEGIN` itself (pysqlite
+doesn't before a SAVEPOINT; incident 3); build every engine, tests included,
+with that function.
 
 ### Double-entry ledger
 
@@ -112,7 +120,9 @@ that authorizes and settles in one call; both converge on
 `payment_service.settle_authorization` so revenue-split/ledger logic is never
 duplicated.
 
-Every webhook request:
+Every `/processor-events` request (`/webhooks/card-auth` does step 1 only:
+it has no event_id, so a signed body replayed within 5 minutes buys again; a
+known gap):
 1. Verifies `X-GenPay-Signature: t=<unix_ts>,v1=<hmac-sha256>` in constant
    time via `app/security/webhook_signature.py`, rejecting anything older
    than 5 minutes.
@@ -141,7 +151,11 @@ path (which never has an X-API-Key of its own to look up), and `mcp-agent`
 identity. `mcp-agent` is checked separately from the rest of the seed, so an
 already-seeded database still gets it (and a rotated key) on the next
 startup. It is read-only at the API: `require_api_key` returns 403 for any
-non-GET request from a client in `READ_ONLY_CLIENT_NAMES`.
+non-GET request from a client in `READ_ONLY_CLIENT_NAMES`. A fourth,
+`mcp-agent-writer` (`MCP_AGENT_WRITER_API_KEY`), exists only while
+`ENABLE_MCP_WRITES` is on (default off) and may write only to the routes in
+`MCP_WRITER_ALLOWED_ROUTES` (`POST /purchase`, the refund); see
+`auth_service.write_denial`.
 
 ### Refunds
 
@@ -154,7 +168,10 @@ what actually undoes the balance is the new offsetting entries, not a change
 to history. `POST /purchases/{id}/refund` exposes this; unlike `/purchase` it
 doesn't need an idempotency key, because the settlement's own state machine
 (`settled -> reversed`) already makes a retry return 400 instead of
-double-refunding.
+double-refunding. Concurrent refunds are stopped by the settlement row lock
+(`get_by_authorization_for_update`) and the conditional `UPDATE ... WHERE
+status = 'settled'` in `settlement_repository.mark_reversed`, done before any
+entry is posted; keep both.
 
 ### Reconciliation
 
@@ -178,8 +195,8 @@ persistent DB to actually monitor).
 already at the current schema and cannot express renames/backfills/constraint
 changes — real deployments should run `alembic upgrade head` as an explicit
 step instead. Startup also refuses to boot in `ENV=production` if any secret
-(`SECRET_KEY`, `WEBHOOK_SIGNING_SECRET`, `INTERNAL_API_KEY`, `MCP_AGENT_API_KEY`) is still a
-`change-me` default.
+(`SECRET_KEY`, `WEBHOOK_SIGNING_SECRET`, `INTERNAL_API_KEY`, `MCP_AGENT_API_KEY`,
+and `MCP_AGENT_WRITER_API_KEY` while writes are on) is still a `change-me` default.
 
 ## Testing conventions
 

@@ -47,9 +47,8 @@ jobs:
       - run: pytest -v
 
   test-postgres:
-    # Several fixes in this codebase (atomic balance UPDATEs, the idempotency
-    # refund row lock, SAVEPOINT-scoped claims) were reasoned
-    # about in terms of Postgres semantics but could only be exercised against
+    # Several fixes in this codebase (atomic balance UPDATEs, the refund row
+    # lock, SAVEPOINT-scoped claims) were reasoned about in terms of Postgres semantics but could only be exercised against
     # SQLite locally. This job is what actually proves them, not just SQLite's
     # much more forgiving single-writer locking.
     runs-on: ubuntu-latest
