@@ -1,6 +1,10 @@
+from dataclasses import replace
+
 from sqlalchemy.orm import Session
 
 from app.models.authorization import Authorization, AuthorizationStatus
+from app.models.ledger_account import LedgerAccount
+from app.models.research_record import ResearchRecord
 from app.models.settlement import SettlementStatus
 from app.models.transaction import TransactionType
 from app.repositories import (
@@ -11,36 +15,45 @@ from app.repositories import (
     transaction_repository,
     user_repository,
 )
-from app.schemas.purchase import PurchaseResult
+from app.schemas.purchase import PurchaseQuote, PurchaseResult
 from app.schemas.refund import RefundResult
 from app.schemas.transaction import TransactionRead
 from app.services.ledger_service import LedgerEntry, post_entries
-from app.services.revenue_split import RevenueSplitConfig, split_amount
+from app.services.revenue_split import RevenueSplitConfig, RevenueSplitResult, split_amount
 
 
 def purchase_record(
     db: Session,
     research_record_id: str,
     user_id: str,
-    amount_cents: int | None = None,
     created_by_client_id: str | None = None,
+    expected_price_cents: int | None = None,
 ) -> PurchaseResult:
     """
     Synchronous demo path: authorize and immediately settle a researcher's purchase
     of a research record in one call. Used by POST /purchase and the legacy
     POST /webhooks/card-auth endpoint, which don't model a separate approval step.
+
+    The amount is always the record's stored price_cents; no caller can supply
+    one. expected_price_cents is only a guard: when given (the MCP
+    confirm_purchase tool sends the price it quoted), a record whose price has
+    changed since is refused rather than charged at a price nobody confirmed.
     """
     record = research_record_repository.get(db, research_record_id)
     if record is None:
         raise ValueError(f"Research record not found: {research_record_id}")
+    if expected_price_cents is not None and expected_price_cents != record.price_cents:
+        raise ValueError(
+            f"Price changed: record {research_record_id} now costs {record.price_cents} cents, "
+            f"not the {expected_price_cents} cents expected"
+        )
 
     researcher = user_repository.get(db, user_id)
     if researcher is None:
         raise ValueError(f"User not found: {user_id}")
 
-    total_cents = amount_cents if amount_cents is not None else record.price_cents
     authorization = authorization_repository.create(
-        db, research_record_id, user_id, total_cents, created_by_client_id=created_by_client_id
+        db, research_record_id, user_id, record.price_cents, created_by_client_id=created_by_client_id
     )
     return settle_authorization(db, authorization.id)
 
@@ -75,28 +88,16 @@ def settle_authorization(
 
     total_cents = settled_amount_cents if settled_amount_cents is not None else authorization.amount_cents
 
-    split = split_amount(total_cents, split_config)
-    archive_cents = split.archive_cents
-    transcriptionist_cents = split.transcriptionist_cents
-    platform_cents = split.platform_cents
-
     researcher_account = ledger_account_repository.get_by_owner_user(db, authorization.user_id)
     archive_account = ledger_account_repository.get_by_owner_archive(db, record.archive_id)
     platform_account = ledger_account_repository.get_platform_account(db)
     if not researcher_account or not archive_account or not platform_account:
         raise ValueError("Required ledger accounts are missing (researcher, archive, or platform)")
 
-    transcriptionist_account = None
-    if record.transcriptionist_user_id:
-        transcriptionist_account = ledger_account_repository.get_by_owner_user(
-            db, record.transcriptionist_user_id
-        )
-
-    # No assigned transcriptionist (or their ledger account is missing) — their
-    # share rolls into the platform account rather than being lost.
-    if transcriptionist_account is None:
-        platform_cents += transcriptionist_cents
-        transcriptionist_cents = 0
+    split, transcriptionist_account = _split_for_record(db, record, total_cents, split_config)
+    archive_cents = split.archive_cents
+    transcriptionist_cents = split.transcriptionist_cents
+    platform_cents = split.platform_cents
 
     settlement = settlement_repository.create(db, authorization.id, total_cents)
 
@@ -125,28 +126,83 @@ def settle_authorization(
     )
 
 
+def _split_for_record(
+    db: Session, record: ResearchRecord, total_cents: int, split_config: RevenueSplitConfig | None = None
+) -> tuple[RevenueSplitResult, LedgerAccount | None]:
+    """
+    The split a purchase of `record` posts, and the transcriptionist's ledger
+    account. No assigned transcriptionist (or their ledger account is missing):
+    their share rolls into the platform account rather than being lost. Shared
+    by settlement and quotes, so a quote shows exactly what settlement posts.
+    """
+    split = split_amount(total_cents, split_config)
+    transcriptionist_account = None
+    if record.transcriptionist_user_id:
+        transcriptionist_account = ledger_account_repository.get_by_owner_user(
+            db, record.transcriptionist_user_id
+        )
+    if transcriptionist_account is None:
+        split = replace(
+            split,
+            platform_cents=split.platform_cents + split.transcriptionist_cents,
+            transcriptionist_cents=0,
+        )
+    return split, transcriptionist_account
+
+
+def quote_record(db: Session, record_id: str) -> PurchaseQuote:
+    """What buying `record_id` would charge and how it would split. Writes nothing."""
+    record = research_record_repository.get(db, record_id)
+    if record is None:
+        raise LookupError(f"Research record not found: {record_id}")
+    split, _ = _split_for_record(db, record, record.price_cents)
+    return PurchaseQuote(
+        record_id=record.id,
+        record_reference=record.record_reference,
+        title=record.title,
+        price_cents=record.price_cents,
+        archive_cents=split.archive_cents,
+        transcriptionist_cents=split.transcriptionist_cents,
+        platform_cents=split.platform_cents,
+    )
+
+
 def get_authorization(db: Session, authorization_id: str) -> Authorization | None:
     return authorization_repository.get(db, authorization_id)
 
 
-def refund_settlement(db: Session, authorization_id: str, reason: str | None = None) -> RefundResult:
+def refund_settlement(
+    db: Session,
+    authorization_id: str,
+    reason: str | None = None,
+    reversed_by_client_id: str | None = None,
+) -> RefundResult:
     """
     Fully reverses a settled purchase: posts a new set of transactions with each
-    original entry's type flipped (credit<->credit, same account, same amount),
+    original entry's type flipped (debit<->credit, same account, same amount),
     which nets every affected balance back to where it was before the purchase.
     The original transactions are never mutated — only flagged `reversed` for
     display — and the settlement itself moves settled -> reversed. The audit
     trail is additive: every row that was ever posted stays exactly as posted.
+
+    Two refunds of the same purchase at once must not both post a reversal.
+    The settlement row is read with SELECT ... FOR UPDATE (Postgres makes the
+    second refund wait for the first to commit), and the move to `reversed` is
+    a conditional UPDATE ... WHERE status = 'settled' done *before* any entry is
+    posted, so even without the lock only one refund can win; the loser raises
+    ValueError (400) and its transaction rolls back.
     """
     authorization = authorization_repository.get(db, authorization_id)
     if authorization is None:
         raise ValueError(f"Authorization not found: {authorization_id}")
 
-    settlement = settlement_repository.get_by_authorization(db, authorization_id)
+    settlement = settlement_repository.get_by_authorization_for_update(db, authorization_id)
     if settlement is None:
         raise ValueError(f"Authorization {authorization_id} has not been settled; nothing to refund")
     if settlement.status != SettlementStatus.settled:
         raise ValueError(f"Cannot refund a settlement in status '{settlement.status.value}'")
+
+    settlement = settlement_repository.mark_reversed(db, settlement, reversed_by_client_id=reversed_by_client_id)
 
     original_transactions = transaction_repository.list_for_settlement(db, settlement.id)
 
@@ -158,7 +214,6 @@ def refund_settlement(db: Session, authorization_id: str, reason: str | None = N
 
     for txn in original_transactions:
         transaction_repository.mark_reversed(db, txn.id)
-    settlement = settlement_repository.mark_reversed(db, settlement)
 
     return RefundResult(
         authorization_id=authorization.id,
@@ -166,6 +221,7 @@ def refund_settlement(db: Session, authorization_id: str, reason: str | None = N
         settlement_status=settlement.status,
         refunded_cents=settlement.settled_amount_cents,
         reason=reason,
+        reversed_by_client_id=settlement.reversed_by_client_id,
         transactions=[TransactionRead.model_validate(t) for t in reversal_transactions],
     )
 

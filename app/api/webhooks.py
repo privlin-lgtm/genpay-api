@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -9,8 +9,8 @@ from app.config import settings
 from app.schemas.purchase import PurchaseResult
 from app.schemas.webhook import CardAuthorizationEvent, ProcessorEventEnvelope
 from app.security.webhook_signature import verify_webhook_signature
-from app.services.processor_event_service import claim_event, handle_event
-from app.services.settlement_service import handle_card_authorization
+from app.services import processor_event_service
+from app.services.settlement_service import card_auth_event_key, handle_card_authorization
 
 logger = logging.getLogger("genpay.webhooks")
 
@@ -20,25 +20,49 @@ require_valid_signature = verify_webhook_signature(settings.webhook_signing_secr
 
 
 @router.post("/card-auth", response_model=PurchaseResult)
-async def card_authorization(request: Request, db: Session = Depends(get_db)) -> PurchaseResult:
+def card_authorization(
+    db: Session = Depends(get_db),
+    raw_body: bytes = Depends(require_valid_signature),
+) -> PurchaseResult:
     """
     Legacy synchronous demo path — authorizes and settles a purchase in one call.
 
-    Parses the request body via model_validate_json() rather than letting FastAPI
-    inject an already-json.loads()'d dict: `amount` is a Decimal, and validating
-    straight from the raw JSON text lets pydantic-core read "5.99" as an exact
-    decimal instead of round-tripping it through a Python float first.
+    Requires the same X-GenPay-Signature as /processor-events: an unsigned,
+    tampered or stale request is a 401 before anything is read or written. The
+    amount charged is the record's stored price; a body carrying `amount` is a
+    422 (see CardAuthorizationEvent).
+
+    Idempotent per event_id, with the same claim-before-handler pattern as
+    /processor-events: a duplicate delivery (a retry, or a signed request
+    replayed inside the 5-minute window) gets the original response and charges
+    nothing; one that arrives while the first is still in flight gets 409. The
+    claim lives in the request's transaction, so a failed attempt (400) doesn't
+    burn the event_id.
     """
-    raw_body = await request.body()
     try:
         event = CardAuthorizationEvent.model_validate_json(raw_body)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    key = card_auth_event_key(event.event_id)
+    # Claim first: almost every delivery is new, so a read before the claim
+    # would be wasted. Only a lost claim looks for the stored response.
+    if not processor_event_service.claim_event(db, key, event.event_type):
+        cached = processor_event_service.get_stored_response(db, key)
+        if cached is None:
+            raise HTTPException(
+                status_code=409, detail=f"Event {event.event_id} is already being processed; retry shortly"
+            )
+        logger.info("webhook.card_auth.replayed", extra={"event_id": event.event_id})
+        return PurchaseResult.model_validate_json(cached)
+
     try:
-        return handle_card_authorization(db, event)
+        result = handle_card_authorization(db, event)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    processor_event_service.store_response(db, key, result.model_dump_json())
+    return result
 
 
 @router.post("/processor-events")
@@ -65,12 +89,12 @@ def processor_events(
         "webhook.received", extra={"event_id": envelope.event_id, "event_type": envelope.event_type}
     )
 
-    if not claim_event(db, envelope.event_id, envelope.event_type):
+    if not processor_event_service.claim_event(db, envelope.event_id, envelope.event_type):
         logger.info("webhook.duplicate_ignored", extra={"event_id": envelope.event_id})
         return {"status": "ignored", "reason": "already_processed", "event_id": envelope.event_id}
 
     try:
-        result = handle_event(db, envelope)
+        result = processor_event_service.handle_event(db, envelope)
     except ValueError as exc:
         logger.error(
             "webhook.processing_failed",

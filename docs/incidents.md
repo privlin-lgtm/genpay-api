@@ -66,64 +66,72 @@ with.
 
 ---
 
-## 3. `db.begin_nested()` (SAVEPOINT) doesn't reliably survive a later full rollback
+## 3. A released SAVEPOINT survived a later full rollback (on SQLite)
 
-This is the one worth reading in full, because the wrong conclusion is easy to
-reach here — the ORM's identity map will happily tell you the fix worked when it
-didn't.
+This one was first misdiagnosed, and the wrong fix stayed in the code for months.
+Both the first diagnosis and the real one are here, because the wrong one is easy
+to reach.
 
 **Symptom:** A test asserted that reusing an `Idempotency-Key` after a *failed*
 request should let a corrected retry succeed (the failed attempt's claim should
 roll back with the rest of that request). It failed with `409 Conflict` on the
-retry — as if the first, failed attempt's claim had somehow persisted anyway.
+retry, as if the failed attempt's claim had persisted.
 
-**Original design:** Both idempotency mechanisms (`processed_webhook_event_repository`
-and `idempotency_key_repository`) claimed a key by wrapping the insert in
-`db.begin_nested()` — a SAVEPOINT — specifically so that catching the resulting
-`IntegrityError` on a duplicate wouldn't poison the whole session's transaction.
-The assumption was: if the *caller's* later processing fails and the whole request
-rolls back via `get_db()`, that rollback undoes everything since the transaction
-began, including anything a released SAVEPOINT had already merged into it. That's
-correct relational-database theory.
+**Original design:** Both claims (`processed_webhook_event_repository` and
+`idempotency_key_repository`) wrapped their insert in `db.begin_nested()`, a
+SAVEPOINT, so that catching the `IntegrityError` on a duplicate wouldn't poison
+the session's transaction. If the request later failed, `get_db()`'s rollback
+should undo everything since the transaction began, including the released
+savepoint's insert. That is correct database behaviour.
 
-**First (misleading) check:** Querying the same session after rollback via
-`db.get(...)` still showed the row. That's not proof of anything — `Session.get()`
-serves from the identity map, and a rollback doesn't necessarily evict every cached
-object before the next access re-triggers a load. This is exactly the trap: the ORM
-told a story consistent with "the bug is real," but for the wrong reason.
+**Verification that was right:** Raw SQL, not the ORM
+(`SELECT COUNT(*)` after begin_nested, release, rollback) showed the row was
+really still there, while a plain `add` + `flush` + `rollback` with no
+SAVEPOINT correctly left 0 rows. `Session.get()` had been no help: it serves from
+the identity map, which can tell either story after a rollback.
 
-**Real verification:** Bypassed the ORM entirely —
-`db.execute(text("SELECT COUNT(*) FROM things")).scalar()` after the same
-begin_nested → release → rollback sequence. Raw SQL, no identity map involved.
-**Result: 1.** The row was actually still in the database. A parallel control test —
-a *plain* `db.add(...); db.flush(); db.rollback()` with no SAVEPOINT involved —
-correctly showed 0 rows via the same raw-SQL check. So the bug was specifically in
-the SAVEPOINT-then-full-rollback sequence, isolated to this exact combination:
-SQLite (pysqlite driver) + SQLAlchemy 2.0.52 + Python 3.14.7.
+**First diagnosis (wrong):** "SAVEPOINTs don't reliably survive a full rollback in
+this environment." The fix that followed removed `begin_nested()` and had the
+claims call a full `db.rollback()` on a collision. That is only safe while the
+claim is the *first* write in its request, because the rollback throws away
+everything before it. It also hid the real problem rather than fixing it.
 
-**Fix:** Both repositories were rewritten to skip `begin_nested()` entirely — a
-plain `db.add(...)` + `db.flush()`, with an explicit `db.rollback()` in the
-`except IntegrityError` branch. This is only safe because in both call sites, the
-claim is always the *first* write in its request — there's nothing else in the
-transaction yet for that rollback to discard. That constraint is documented in both
-repositories' docstrings so it doesn't get violated by a future change that adds an
-earlier write to either request path.
+**Real cause:** Python's `sqlite3` driver (pysqlite), in its default legacy
+transaction mode, sends `BEGIN` only before `INSERT`/`UPDATE`/`DELETE`, never
+before `SAVEPOINT`. When `begin_nested()` was the first statement, SQLite opened
+the transaction *as* the savepoint, and `RELEASE` of that outermost savepoint is a
+real `COMMIT`. The later `ROLLBACK` had nothing left to undo. SQLAlchemy documents
+this and its workaround in the SQLite dialect docs:
+[Serializable isolation / Savepoints / Transactional DDL](https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#serializable-isolation-savepoints-transactional-ddl).
+Postgres was never affected: the same test passes there on the old code.
+
+**Fix (5 Dec 2026):** `app/database/db.py::create_db_engine` applies the
+documented workaround to every SQLite engine (a `connect` listener sets the
+driver's `isolation_level = None`, a `begin` listener emits `BEGIN`), and
+`tests/conftest.py` builds its engine with the same function. Both claims are back
+inside `db.begin_nested()`, so losing a claim rolls back only its own insert, and
+the "must be the first write in the request" constraint is gone.
 
 **Regression tests:**
 [`test_reusing_a_key_for_a_failed_request_lets_a_corrected_retry_succeed`](../tests/test_idempotency.py)
 and
-[`test_retrying_a_failed_event_id_with_a_corrected_payload_succeeds`](../tests/test_processor_webhooks.py).
+[`test_retrying_a_failed_event_id_with_a_corrected_payload_succeeds`](../tests/test_processor_webhooks.py)
+(the original symptom), plus
+`test_released_savepoint_is_undone_by_outer_rollback` and
+`test_lost_claim_keeps_earlier_writes_in_the_request` in
+[`tests/test_council_rules.py`](../tests/test_council_rules.py). Both new ones fail
+on the old code; the first only on SQLite, which is the point.
 
 **Takeaway:** When a test's premise fails, check the assertion mechanism before
-believing the failure. The ORM's identity map can make a rolled-back write look
-like it persisted, and it can just as easily make a real write look absent. Raw SQL
-is the ground truth when transaction semantics are actually in question.
+believing the failure; raw SQL is the ground truth when transaction semantics are
+in question. And when a database feature seems not to work, look for the driver
+layer between you and the database before concluding the feature is unreliable.
 
 ---
 
 ## 4. `authorization.created` never validated its `merchant_reference`
 
-**Symptom:** Found while writing the regression test for #3 above — constructing a
+**Symptom:** Found while writing the original regression test for #3 above — constructing a
 deliberately-invalid webhook payload (an unknown `research_record_id`) to trigger a
 failure *didn't* fail. It succeeded, silently creating an `Authorization` row
 pointing at a research record that didn't exist.

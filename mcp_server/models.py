@@ -75,3 +75,44 @@ class ReconciliationReport(BaseModel):
     accounts_checked: int
     discrepancies: list[AccountDiscrepancy]
     is_clean: bool
+
+
+# --- write tools -------------------------------------------------------------
+
+
+class PurchaseProposal(BaseModel):
+    """prepare_purchase's answer: show it to the user, then confirm with the token."""
+
+    confirm_token: str
+    expires_at: datetime
+    user_id: str
+    user_name: str
+    record_id: str
+    record_reference: str
+    title: str
+    price_cents: int
+    archive_cents: int
+    transcriptionist_cents: int
+    platform_cents: int
+
+
+class PurchaseReceipt(BaseModel):
+    authorization_id: str
+    settlement_id: str
+    record_id: str
+    total_cents: int
+    archive_cents: int
+    transcriptionist_cents: int
+    platform_cents: int
+    authorization_status: str
+    settlement_status: str
+    created_by_client_id: str | None
+
+
+class RefundReceipt(BaseModel):
+    authorization_id: str
+    settlement_id: str
+    settlement_status: str
+    refunded_cents: int
+    reason: str | None
+    reversed_by_client_id: str | None

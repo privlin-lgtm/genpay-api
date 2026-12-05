@@ -10,11 +10,15 @@ diagram this expands on.
   and `user_id`. Handled by [`app/api/payments.py`](../app/api/payments.py), which
   calls `payment_service.purchase_record` directly.
 - **Simulated card processor** — an external system (or a test script) calls
-  `POST /webhooks/card-auth` with `{event_type, amount, record_id}`. Handled by
-  [`app/api/webhooks.py`](../app/api/webhooks.py) → `settlement_service.handle_card_authorization`,
-  which resolves `record_id` (a human-facing reference like `CENSUS-1880-004`) to a
-  `ResearchRecord`, picks a researcher if `user_id` wasn't given, converts the
-  dollar `amount` to cents, and then calls the *same* `payment_service.purchase_record`.
+  `POST /webhooks/card-auth` with `{event_id, event_type, record_id}`, signed with
+  `X-GenPay-Signature` (unsigned, tampered or stale is `401` before anything is
+  written). The `event_id` is claimed first, so a replay returns the original
+  result instead of buying again. Handled by [`app/api/webhooks.py`](../app/api/webhooks.py) →
+  `settlement_service.handle_card_authorization`, which resolves `record_id` (a
+  human-facing reference like `CENSUS-1880-004`) to a `ResearchRecord`, picks a
+  researcher if `user_id` wasn't given, and then calls the *same*
+  `payment_service.purchase_record`. The event carries no amount: like every other
+  path, it is charged the record's stored `price_cents`.
 
 Both paths converge on [`app/services/payment_service.py`](../app/services/payment_service.py).
 

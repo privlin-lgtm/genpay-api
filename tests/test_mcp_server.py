@@ -14,13 +14,13 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from mcp.client import Client
-from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 
 from app.config import settings
 from mcp_server.client import GenPayClient
 from mcp_server.config import ConfigError, load_config
 from mcp_server.server import build_server
+from tests.helpers import Recorder, call, use_real_secrets
 
 EXPECTED_TOOLS = {
     "list_records",
@@ -34,14 +34,6 @@ EXPECTED_TOOLS = {
 }
 
 
-class Recorder:
-    """Records every request the TestClient sends, via an httpx2 event hook."""
-
-    def __init__(self, http: TestClient) -> None:
-        self.requests: list[httpx2.Request] = []
-        http.event_hooks["request"].append(self.requests.append)
-
-
 @pytest.fixture()
 def recorder(client):
     return Recorder(client)
@@ -50,14 +42,6 @@ def recorder(client):
 @pytest.fixture()
 def server(client):
     return build_server(GenPayClient(client, settings.mcp_agent_api_key))
-
-
-def call(server: MCPServer, tool: str, args: dict[str, Any] | None = None) -> CallToolResult:
-    async def run() -> CallToolResult:
-        async with Client(server) as mcp:
-            return await mcp.call_tool(tool, args or {})
-
-    return asyncio.run(run())
 
 
 def payload(result: CallToolResult) -> Any:
@@ -271,19 +255,17 @@ def test_config_reads_url_and_key_from_env():
 
 
 def test_seed_backfills_mcp_agent_on_an_already_seeded_database():
-    from sqlalchemy import create_engine, delete
+    from sqlalchemy import delete
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
     from app.constants import MCP_AGENT_CLIENT_NAME
-    from app.database.db import Base
+    from app.database.db import Base, create_db_engine
     from app.database.seed_data import seed
     from app.models.api_client import ApiClient
     from app.repositories import api_client_repository
 
-    engine = create_engine(
-        "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    engine = create_db_engine("sqlite:///:memory:", poolclass=StaticPool)
     Base.metadata.create_all(bind=engine)
     db = sessionmaker(bind=engine)()
     try:
@@ -305,16 +287,8 @@ def test_production_refuses_the_default_mcp_agent_key(monkeypatch):
     from app import main
 
     monkeypatch.setattr(main.settings, "env", "production")
-    monkeypatch.setattr(
-        main,
-        "_DEFAULT_SECRETS",
-        {
-            "secret_key": "real-secret",
-            "webhook_signing_secret": "real-secret",
-            "internal_api_key": "real-secret",
-            "mcp_agent_api_key": "change-me-mcp",
-        },
-    )
+    use_real_secrets(monkeypatch)
+    monkeypatch.setattr(main.settings, "mcp_agent_api_key", "change-me-mcp")
     with pytest.raises(RuntimeError, match="mcp_agent_api_key"):
         main._check_secrets_are_not_defaults()
 
@@ -322,14 +296,15 @@ def test_production_refuses_the_default_mcp_agent_key(monkeypatch):
 def test_production_guard_is_wired_to_the_mcp_agent_setting():
     from app import main
 
-    assert main._DEFAULT_SECRETS["mcp_agent_api_key"] == settings.mcp_agent_api_key
+    assert main._default_secrets()["mcp_agent_api_key"] == settings.mcp_agent_api_key
 
 
 def test_production_accepts_a_real_secret_that_starts_with_change_me(monkeypatch):
     from app import main
 
     monkeypatch.setattr(main.settings, "env", "production")
-    monkeypatch.setattr(main, "_DEFAULT_SECRETS", {"mcp_agent_api_key": "change-me-not-a-default-9f3"})
+    use_real_secrets(monkeypatch)
+    monkeypatch.setattr(main.settings, "mcp_agent_api_key", "change-me-not-a-default-9f3")
     main._check_secrets_are_not_defaults()
 
 
@@ -342,17 +317,14 @@ def test_startup_refuses_mcp_agent_sharing_the_internal_key(monkeypatch):
 
 
 def test_rotating_the_mcp_agent_key_retires_the_old_one(monkeypatch):
-    from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
-    from app.database.db import Base
+    from app.database.db import Base, create_db_engine
     from app.database.seed_data import seed
     from app.repositories import api_client_repository
 
-    engine = create_engine(
-        "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    engine = create_db_engine("sqlite:///:memory:", poolclass=StaticPool)
     Base.metadata.create_all(bind=engine)
     db = sessionmaker(bind=engine)()
     try:

@@ -10,4 +10,5 @@ class RefundResult(BaseModel):
     settlement_status: SettlementStatus
     refunded_cents: int
     reason: str | None
+    reversed_by_client_id: str | None = None
     transactions: list[TransactionRead]

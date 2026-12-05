@@ -3,8 +3,9 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_api_key
 from app.models.research_record import ResearchRecord
+from app.schemas.purchase import PurchaseQuote
 from app.schemas.research_record import ResearchRecordCreate, ResearchRecordRead
-from app.services import record_service
+from app.services import payment_service, record_service
 
 router = APIRouter(prefix="/records", tags=["records"])
 
@@ -31,3 +32,18 @@ def get_record(record_id: str, db: Session = Depends(get_db)) -> ResearchRecord:
     if not record:
         raise HTTPException(status_code=404, detail="Record not found")
     return record
+
+
+@router.get(
+    "/{record_id}/quote", response_model=PurchaseQuote, dependencies=[Depends(require_api_key)]
+)
+def quote_record(record_id: str, db: Session = Depends(get_db)) -> PurchaseQuote:
+    """
+    The record's price and the revenue split a purchase of it would post right
+    now, computed by the same code settlement uses. Writes nothing. The MCP
+    prepare_purchase tool shows this to the user before they confirm.
+    """
+    try:
+        return payment_service.quote_record(db, record_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Record not found") from exc

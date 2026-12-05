@@ -47,10 +47,14 @@ def require_api_key(
     if client is None:
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
-    # Read-only clients (the MCP server's mcp-agent) are stopped here, at the
-    # API, not just by which tools the MCP server registers: 403, not 401,
-    # because the key is valid, it just isn't allowed to write.
-    if request.method not in SAFE_METHODS and auth_service.is_read_only(client):
-        raise HTTPException(status_code=403, detail="This API key is read-only")
+    # Restricted clients are stopped here, at the API, not just by which tools
+    # the MCP server registers: mcp-agent may only read, and mcp-agent-writer
+    # may only call its two allowlisted routes, and only with ENABLE_MCP_WRITES
+    # on. 403, not 401, because the key is valid, it just isn't allowed to do this.
+    if request.method not in SAFE_METHODS:
+        route = request.scope.get("route")
+        denial = auth_service.write_denial(client, request.method, getattr(route, "path", None))
+        if denial is not None:
+            raise HTTPException(status_code=403, detail=denial)
 
     return client

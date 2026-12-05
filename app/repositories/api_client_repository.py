@@ -31,6 +31,12 @@ def set_key(db: Session, client: ApiClient, raw_key: str) -> ApiClient:
     return client
 
 
+def set_active(db: Session, client: ApiClient, is_active: bool) -> ApiClient:
+    client.is_active = is_active
+    db.flush()
+    return client
+
+
 def get_by_key(db: Session, raw_key: str) -> ApiClient | None:
     return db.scalar(select(ApiClient).where(ApiClient.api_key_hash == hash_key(raw_key)))
 

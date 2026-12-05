@@ -1,12 +1,52 @@
 from collections.abc import Generator
+from typing import Any
 
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(settings.database_url, connect_args=connect_args)
+
+def create_db_engine(url: str, **kwargs: Any) -> Engine:
+    """
+    create_engine() plus the SQLite fix that makes SAVEPOINTs safe.
+
+    Python's sqlite3 driver (pysqlite), in its default legacy transaction mode,
+    sends BEGIN only before INSERT/UPDATE/DELETE, never before SAVEPOINT. So a
+    db.begin_nested() as the first statement opens the transaction *as* the
+    savepoint, and releasing it commits for real: a later ROLLBACK has nothing
+    to undo. That was the actual cause of incident 3 (docs/incidents.md).
+
+    The workaround is the one SQLAlchemy documents for this dialect: turn off
+    the driver's own transaction handling (isolation_level = None) and emit
+    BEGIN ourselves whenever SQLAlchemy starts a transaction (IMMEDIATE; see
+    _emit_begin). See
+    https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#serializable-isolation-savepoints-transactional-ddl
+    Postgres needs none of this.
+    """
+    if not url.startswith("sqlite"):
+        return create_engine(url, **kwargs)
+
+    connect_args = {"check_same_thread": False, **kwargs.pop("connect_args", {})}
+    sqlite_engine = create_engine(url, connect_args=connect_args, **kwargs)
+
+    @event.listens_for(sqlite_engine, "connect")
+    def _disable_pysqlite_transactions(dbapi_connection: Any, _record: Any) -> None:
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(sqlite_engine, "begin")
+    def _emit_begin(conn: Any) -> None:
+        # IMMEDIATE, not a plain (deferred) BEGIN: a deferred transaction takes
+        # a SHARED lock on its first read, and two requests that both read and
+        # then write deadlock on the upgrade, so SQLite fails one at once with
+        # "database is locked". IMMEDIATE takes the write lock up front, so a
+        # second request waits (up to the driver's 5 s busy timeout) instead.
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+    return sqlite_engine
+
+
+engine = create_db_engine(settings.database_url)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

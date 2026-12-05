@@ -1,12 +1,12 @@
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.database.db import Base
+from app.database.db import Base, create_db_engine
 from app.database.seed_data import seed
 from app.models.api_client import ApiClient
 from app.repositories import api_client_repository
+from tests.signing import post_card_auth
 
 
 def _purchase(client):
@@ -18,10 +18,7 @@ def _purchase(client):
 
 
 def _card_auth_webhook(client):
-    return client.post(
-        "/webhooks/card-auth",
-        json={"event_type": "card_authorization", "amount": 5.99, "record_id": "CENSUS-1880-004"},
-    ).json()
+    return post_card_auth(client, {"event_type": "card_authorization", "record_id": "CENSUS-1880-004"}).json()
 
 
 def test_purchase_via_api_records_a_created_by_client_id(client):
@@ -62,9 +59,8 @@ def test_repeated_webhook_deliveries_attribute_to_the_same_processor_client(clie
             "price_cents": 799,
         },
     )
-    second = client.post(
-        "/webhooks/card-auth",
-        json={"event_type": "card_authorization", "amount": 7.99, "record_id": "CENSUS-1880-005"},
+    second = post_card_auth(
+        client, {"event_type": "card_authorization", "record_id": "CENSUS-1880-005"}
     ).json()
 
     first_detail = client.get(f"/purchases/{first['authorization_id']}").json()
@@ -75,9 +71,7 @@ def test_repeated_webhook_deliveries_attribute_to_the_same_processor_client(clie
 
 @pytest.fixture()
 def db_session():
-    engine = create_engine(
-        "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    engine = create_db_engine("sqlite:///:memory:", poolclass=StaticPool)
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     session = Session()

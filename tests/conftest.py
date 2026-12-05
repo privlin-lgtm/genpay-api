@@ -2,12 +2,11 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.config import settings
-from app.database.db import Base, get_db
+from app.database.db import Base, create_db_engine, get_db
 from app.database.seed_data import seed
 from app.main import app
 
@@ -27,23 +26,18 @@ from app.models import (  # noqa: F401
 
 # Defaults to an isolated in-memory SQLite DB per test. CI also runs this exact
 # suite against a real Postgres service by setting TEST_DATABASE_URL — the
-# atomic-UPDATE fix in ledger_account_repository and the SAVEPOINT/rollback
-# behavior documented in the idempotency repositories were both motivated by
-# Postgres semantics, so "the tests pass" should mean that on Postgres too, not
+# atomic-UPDATE fix in ledger_account_repository, the refund row lock and the
+# SAVEPOINT-scoped claims were all motivated by Postgres semantics, so "the tests pass" should mean that on Postgres too, not
 # just on SQLite's much more forgiving single-writer locking.
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "sqlite:///:memory:")
 
 
 @pytest.fixture()
 def client():
-    if TEST_DATABASE_URL.startswith("sqlite"):
-        engine = create_engine(
-            TEST_DATABASE_URL,
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-    else:
-        engine = create_engine(TEST_DATABASE_URL)
+    # create_db_engine applies the same pysqlite SAVEPOINT fix the app uses,
+    # so the claims' begin_nested() behaves here exactly as in production.
+    pool = {"poolclass": StaticPool} if TEST_DATABASE_URL.startswith("sqlite") else {}
+    engine = create_db_engine(TEST_DATABASE_URL, **pool)
 
     TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     # drop_all first: against a persistent DB (Postgres) a previous crashed run
@@ -82,3 +76,12 @@ def client():
     app.dependency_overrides.clear()
     Base.metadata.drop_all(bind=engine)
     engine.dispose()
+
+
+@pytest.fixture()
+def writes_on(client, monkeypatch):
+    """The `client` fixture with ENABLE_MCP_WRITES on and mcp-agent-writer seeded."""
+    from tests.helpers import enable_writes
+
+    enable_writes(monkeypatch)
+    return client

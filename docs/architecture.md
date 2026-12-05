@@ -154,9 +154,10 @@ provisions its ledger account in the same call (`user_service.create_user`,
 | `GET` | `/ledger` | List transactions (filterable by `account_id`) |
 | `POST` | `/purchase` | Authorize + settle a researcher's purchase of a record; triggers the revenue split |
 | `GET` | `/purchases/{authorization_id}` | Purchase (authorization) detail |
-| `POST` | `/purchases/{authorization_id}/refund` | Fully reverse a settled purchase — new offsetting entries, originals never mutated |
+| `POST` | `/purchases/{authorization_id}/refund` | Fully reverse a settled purchase — new offsetting entries, originals never mutated; concurrent refunds serialised by a row lock + conditional update |
+| `GET` | `/records/{id}/quote` | Price and revenue split a purchase would post now (no write); used by the MCP `prepare_purchase` tool |
 | `GET` | `/reconciliation` | Re-verify every ledger account's balance against its transaction history |
-| `POST` | `/webhooks/card-auth` | Receive a simulated card-authorization event from the "processor" (legacy synchronous path) |
+| `POST` | `/webhooks/card-auth` | Receive a simulated card-authorization event from the "processor" (legacy synchronous path), HMAC-signed, charged at the record's price |
 | `POST` | `/webhooks/processor-events` | Realistic async path: `authorization.created`/`.approved`/`.declined`/`settlement.completed`, HMAC-signed |
 | `GET` | `/health` | Liveness check |
 
@@ -167,10 +168,13 @@ provisions its ledger account in the same call (`user_service.create_user`,
    POST /webhooks/card-auth, which resolves record_id → ResearchRecord and
    defaults to the first researcher User if none is given)
         │
-2. Settlement Service validates the webhook event
+2. The webhook route verifies X-GenPay-Signature (401 before any write if
+   missing, tampered or older than 5 min); Settlement Service validates the event
    - correct event_type ("card_authorization")
    - record_id resolves to a known ResearchRecord
-   - (future) signature/HMAC verification
+   - no amount field (422): the charge is the record's price_cents
+   - event_id claimed before the purchase runs: a replay returns the
+     original result and charges once
         │
 3. Payment Service creates an Authorization row (status=authorized)
         │
@@ -196,6 +200,7 @@ All of Authorization, Settlement, and Transaction rows are retained permanently
 (audit trail) — nothing is ever deleted or mutated after posting.
 
 Failure paths:
+   - Unsigned / bad signature → 401, nothing is read or written
    - Invalid event_type / unknown record_id → 400, nothing is created
    - Missing researcher/archive/platform ledger account → 400, no partial posting
      (Authorization + Settlement are only created after these are confirmed present)

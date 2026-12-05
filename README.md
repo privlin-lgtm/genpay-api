@@ -152,7 +152,10 @@ mutating the originals. Every affected balance nets back to exactly its
 pre-purchase value; the originals are flagged `reversed` for display but keep
 their real amount and type forever. No idempotency key is needed here: the
 settlement's own state machine (`settled -> reversed`) already makes a retry
-return `400` instead of double-refunding.
+return `400` instead of double-refunding. Two refunds at the same moment can't
+both land either: the settlement row is locked and moved to `reversed` by a
+conditional `UPDATE ... WHERE status = 'settled'` before any entry is posted
+(proven on Postgres by `test_concurrent_refunds_reverse_once`).
 
 ### Reconciliation
 
@@ -255,7 +258,7 @@ matches the sum of its transaction history — exactly the invariant
 ### Example: simulated card-processor webhook
 
 ```bash
-BODY='{"event_type":"card_authorization","amount":5.99,"record_id":"CENSUS-1880-004"}'
+BODY='{"event_id":"evt_demo_1","event_type":"card_authorization","record_id":"CENSUS-1880-004"}'
 SECRET="change-me"
 TS=$(date +%s)
 SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | cut -d' ' -f2)
@@ -273,14 +276,14 @@ Full endpoint reference, request/response shapes, and error codes:
 
 ## Testing strategy
 
-**94 tests**, organized by what they're actually proving rather than by file
+**205 tests** (3 of them concurrency tests that run on Postgres only), organized by what they're actually proving rather than by file
 mechanics:
 
 | Category | What it proves | Example |
 |---|---|---|
 | Unit — pure logic | `revenue_split` needs zero DB or HTTP to test | Parametrized sweep across 14 amounts confirming the split always sums to the total |
 | Integration — API | End-to-end request/response contracts | A real `POST /purchase` produces exactly 4 posted transactions summing to the price |
-| Regression | A specific bug can't come back silently | The lost-update balance race, the SAVEPOINT/rollback finding, retry-after-failure for both idempotency mechanisms |
+| Regression | A specific bug can't come back silently | The lost-update balance race, the SAVEPOINT/pysqlite finding, concurrent refunds, retry-after-failure for both idempotency mechanisms |
 | Security | Auth and signature verification actually gate what they claim to | Missing/wrong API key, missing/invalid/stale webhook signature, all independently tested |
 | Concurrency-adjacent | Two sessions, simulating what one connection pool would see | `test_adjust_balance_reflects_a_concurrent_writers_change_not_a_stale_read` |
 
@@ -312,11 +315,17 @@ researcher, and one purchasable record (`CENSUS-1880-004`, $5.99). Every interna
 route needs `x-api-key: change-me` (the dev default); catalog browsing
 (`GET /records`, `GET /archives`) is public.
 
-### MCP server (read-only)
+### MCP server
 
 `mcp_server/` exposes the API to Claude as eight read-only MCP tools (records,
 archives, accounts, ledger, purchases, reconciliation), over stateless HTTP or
 stdio. It only talks to the API over HTTP with its own `mcp-agent` key.
+
+Three write tools (`prepare_purchase`, `confirm_purchase`, `refund_purchase`)
+exist behind two flags that are both off by default: `ENABLE_MCP_WRITES` on the
+API (seeds the `mcp-agent-writer` client, allowed only `POST /purchase` and the
+refund route) and `GENPAY_MCP_ENABLE_WRITES` on the MCP server. Purchases are two
+steps, with an HMAC-signed confirm token in between, and no tool takes an amount.
 
 ```bash
 GENPAY_MCP_API_KEY=change-me-mcp python -m mcp_server   # http://127.0.0.1:8001/mcp
@@ -352,7 +361,7 @@ app/
 ├── security/         # webhook signature verification
 └── database/        # engine/session setup, seed data
 
-mcp_server/           # read-only MCP server: HTTP client of the API, never imports app
+mcp_server/           # MCP server (read tools; write tools behind a flag): HTTP client of the API, never imports app
 alembic/              # schema migrations
 tests/                 # 136 tests: unit, integration, regression, security, architecture
 docs/                  # architecture, API spec, payment flow, engineering journal

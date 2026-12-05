@@ -31,6 +31,11 @@ class Settlement(Base):
     status: Mapped[SettlementStatus] = mapped_column(
         SAEnum(SettlementStatus), nullable=False, default=SettlementStatus.settled
     )
+    # Which ApiClient refunded it (None until reversed, and for refunds made
+    # before this column existed). Mirrors Authorization.created_by_client_id.
+    reversed_by_client_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("api_clients.id"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     authorization: Mapped["Authorization"] = relationship(back_populates="settlement")
