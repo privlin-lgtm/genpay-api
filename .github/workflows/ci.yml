@@ -48,9 +48,10 @@ jobs:
 
   test-postgres:
     # Several fixes in this codebase (atomic balance UPDATEs, the refund row
-    # lock, SAVEPOINT-scoped claims) were reasoned about in terms of Postgres semantics but could only be exercised against
-    # SQLite locally. This job is what actually proves them, not just SQLite's
-    # much more forgiving single-writer locking.
+    # lock, SAVEPOINT-scoped claims) were reasoned about in terms of Postgres
+    # semantics, and the two concurrency tests only run here. This job is what
+    # actually proves them, not just SQLite's much more forgiving single-writer
+    # locking.
     runs-on: ubuntu-latest
     services:
       postgres:
