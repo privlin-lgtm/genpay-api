@@ -112,3 +112,18 @@ def test_concurrent_deliveries_of_one_event_charge_once(client, monkeypatch):
     # One charges; the other either saw the stored result (200) or the claim in flight (409).
     assert 200 in statuses and set(statuses) <= {200, 409}, statuses
     assert authorizations() == before + 1
+
+
+def test_processor_event_ids_cannot_enter_the_card_auth_namespace(client):
+    """Otherwise a processor event 'card-auth:evt_1' would block card-auth event 'evt_1' forever."""
+    envelope = {
+        "event_id": "card-auth:evt_squat",
+        "event_type": "authorization.declined",
+        "occurred_at": "2026-12-05T18:00:00+00:00",
+        "data": {"authorization_id": "auth_x", "decline_reason": "x"},
+    }
+    response = post_signed(client, "/webhooks/processor-events", envelope)
+    assert response.status_code == 400
+    assert response.json()["detail"]["error"]["code"] == "malformed_payload"  # refused before any claim
+    assert row_counts("processed_webhook_events")["processed_webhook_events"] == 0
+    assert post_card_auth(client, {**CARD_AUTH, "event_id": "evt_squat"}).status_code == 200

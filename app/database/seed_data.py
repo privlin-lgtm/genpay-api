@@ -100,8 +100,13 @@ def _ensure_mcp_writer(db: Session) -> None:
     """
     if settings.enable_mcp_writes:
         _ensure_client(db, MCP_AGENT_WRITER_CLIENT_NAME, settings.mcp_agent_writer_api_key, active=True)
-    else:
-        _ensure_client(db, MCP_AGENT_WRITER_CLIENT_NAME, None, active=False)
+        return
+    existing = api_client_repository.get_by_name(db, MCP_AGENT_WRITER_CLIENT_NAME)
+    if existing is not None and existing.is_active:
+        # Replace the key with a random one nobody holds as well as deactivating:
+        # the old hash would otherwise stay in the unique index and could block
+        # a later rotation of another client's key to that value.
+        _ensure_client(db, MCP_AGENT_WRITER_CLIENT_NAME, f"retired-{uuid.uuid4()}", active=False)
 
 
 def _ensure_client(db: Session, name: str, raw_key: str | None, active: bool | None) -> None:

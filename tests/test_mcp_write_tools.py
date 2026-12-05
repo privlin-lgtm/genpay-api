@@ -232,26 +232,18 @@ def tamper(token: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "spoil",
+    "forge",
     [
-        pytest.param(lambda token, clock, record_id: (tamper(token), None), id="tampered"),
+        pytest.param(lambda token, record_id: tamper(token), id="tampered"),
         pytest.param(
-            lambda token, clock, record_id: (token, setattr(clock, "now", clock.now + tokens.TOKEN_TTL_SECONDS)),
-            id="expired",
-        ),
-        pytest.param(lambda token, clock, record_id: (token, set_price(record_id, 1)), id="price-changed"),
-        pytest.param(
-            lambda token, clock, record_id: (
-                tokens.issue("some-other-secret-that-is-also-long-enough", "u", record_id, 599)[0],
-                None,
-            ),
+            lambda token, record_id: tokens.issue("some-other-secret-that-is-also-long-enough", "u", record_id, 599)[0],
             id="foreign-secret",
         ),
     ],
 )
-def test_bad_confirm_is_refused_before_any_purchase_is_sent(server, writes_on, recorder, clock, spoil):
+def test_forged_confirm_is_refused_before_any_purchase_is_sent(server, writes_on, recorder, forge):
     proposal = prepare(server, writes_on)
-    token, _ = spoil(proposal["confirm_token"], clock, proposal["record_id"])
+    token = forge(proposal["confirm_token"], proposal["record_id"])
     before = counts()
     recorder.requests.clear()
 
@@ -262,22 +254,50 @@ def test_bad_confirm_is_refused_before_any_purchase_is_sent(server, writes_on, r
     assert "prepare_purchase" in message
 
 
-def test_api_refuses_a_price_change_that_lands_after_the_tool_checked(server, writes_on, monkeypatch):
-    """The tool's own price check reads first; expected_price_cents covers the gap before the charge."""
+def test_expired_unused_token_charges_nothing(server, writes_on, recorder, clock):
     proposal = prepare(server, writes_on)
-    real_get = GenPayClient.get
-
-    def get_then_reprice(self, path, params=None):
-        result = real_get(self, path, params)
-        if path == f"/records/{proposal['record_id']}":
-            set_price(proposal["record_id"], proposal["price_cents"] + 100)
-        return result
-
-    monkeypatch.setattr(GenPayClient, "get", get_then_reprice)
+    clock.now += tokens.TOKEN_TTL_SECONDS
     before = counts()
+    recorder.requests.clear()
+
     message = error_text(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
-    assert "Price changed" in message
-    assert counts()["authorizations"] == before["authorizations"]
+
+    # One replay-only lookup, which can't start a purchase.
+    [sent] = recorder.posts("/purchase")
+    assert sent.headers["Idempotency-Replay-Only"] == "true"
+    assert counts() == before
+    assert "expired" in message and "prepare_purchase" in message
+
+
+def test_price_change_before_confirm_charges_nothing(server, writes_on, recorder):
+    proposal = prepare(server, writes_on)
+    set_price(proposal["record_id"], 1)
+    before = counts()
+
+    message = error_text(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
+
+    assert counts() == before
+    assert "Price changed" in message and "Nothing was charged" in message and "prepare_purchase" in message
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        pytest.param(lambda clock, record_id: set_price(record_id, 1), id="price-changed-since"),
+        pytest.param(lambda clock, record_id: setattr(clock, "now", clock.now + tokens.TOKEN_TTL_SECONDS), id="expired-since"),
+    ],
+)
+def test_retry_after_a_successful_confirm_returns_the_original(server, writes_on, clock, later):
+    """The first confirm's answer was lost; the retry must report that purchase, not refuse or buy again."""
+    proposal = prepare(server, writes_on)
+    first = ok(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
+    later(clock, proposal["record_id"])
+    before = counts()
+
+    retry = ok(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
+
+    assert retry["authorization_id"] == first["authorization_id"]
+    assert counts() == before
 
 
 def test_in_flight_confirm_says_call_again_and_the_retry_completes(server, writes_on, clock):
@@ -310,14 +330,15 @@ def test_concurrent_confirms_with_one_token_buy_once(server, writes_on, monkeypa
         lambda: call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]})
     )
 
-    winners = [r for r in results if not r.is_error]
-    losers = [r for r in results if r.is_error]
-    assert len(winners) == 1 and len(losers) == 1
-    assert "Call confirm_purchase again" in error_text(losers[0])
+    # The loser's claim waited for the winner to commit, then lost: it returns the
+    # winner's stored result rather than a 409.
+    receipts = [ok(r) for r in results]
+    assert len(receipts) == 2
+    assert receipts[0]["authorization_id"] == receipts[1]["authorization_id"]
 
     monkeypatch.setattr(idempotency_service, "try_claim", real_claim)
     retry = ok(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
-    assert retry["authorization_id"] == ok(winners[0])["authorization_id"]
+    assert retry["authorization_id"] == receipts[0]["authorization_id"]
     assert counts()["authorizations"] == before["authorizations"] + 1
     assert_reconciles(writes_on)
 

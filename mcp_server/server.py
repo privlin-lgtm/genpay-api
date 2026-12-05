@@ -162,34 +162,48 @@ def _register_write_tools(server: MCPServer, genpay: GenPayClient, writes: Write
         annotations=MONEY_MOVING,
         description=(
             "Charge the purchase quoted by prepare_purchase. Only call this after the user has seen the "
-            "quote and said yes. Refused if the token was altered or has expired, or if the price changed "
-            "since the quote. Safe to retry with the same token: it returns the original purchase."
+            "quote and said yes. Refused if the token was altered, or if the price changed since the quote. "
+            "Safe to retry with the same token, even after it expires: a purchase that went through is "
+            "returned, never charged twice."
         ),
     )
     def confirm_purchase(confirm_token: Token) -> PurchaseReceipt:
-        intent = tokens.verify(writes.token_secret, confirm_token, now=writes.clock())
-        current = genpay.get(f"/records/{intent.record_id}")
-        if current["price_cents"] != intent.price_cents:
-            raise ToolError(
-                f"The price changed from {intent.price_cents} to {current['price_cents']} cents since the "
-                "quote, so nothing was charged. Call prepare_purchase again and show the user the new price."
-            )
+        intent = tokens.verify(writes.token_secret, confirm_token, now=writes.clock(), allow_expired=True)
+        expired = writes.clock() >= intent.expires_at
+        headers = {"Idempotency-Key": intent.idempotency_key}
+        if expired:
+            # Only ask for a purchase this token already made; never start one.
+            headers["Idempotency-Replay-Only"] = "true"
         try:
             result = writes.client.post(
                 "/purchase",
                 json={
                     "research_record_id": intent.record_id,
                     "user_id": intent.user_id,
-                    # The API refuses if the price moved between the check above and the charge.
+                    # The API checks this after returning any stored result, so a retry
+                    # still gets the original purchase, and a first attempt is refused
+                    # if the price moved since the quote.
                     "expected_price_cents": intent.price_cents,
                 },
-                headers={"Idempotency-Key": intent.idempotency_key},
+                headers=headers,
             )
         except StillProcessing as exc:
             raise ToolError(
                 "This purchase is still being processed. Call confirm_purchase again with the same "
                 "confirm_token in a moment; it will return the result without charging twice."
             ) from exc
+        except ToolError as exc:
+            if expired and "No completed purchase" in str(exc):
+                raise ToolError(
+                    "This confirm_token has expired (15 minutes) and no purchase was made with it. "
+                    "Call prepare_purchase again."
+                ) from exc
+            if "Price changed" in str(exc):
+                raise ToolError(
+                    f"{exc} Nothing was charged for this quote. Call prepare_purchase again and show "
+                    "the user the new price."
+                ) from exc
+            raise
         return PurchaseReceipt.model_validate(result)
 
     @server.tool(

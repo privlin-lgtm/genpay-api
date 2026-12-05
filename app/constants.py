@@ -30,3 +30,8 @@ CLIENT_WRITE_ALLOWLISTS: dict[str, frozenset[tuple[str, str]]] = {
     MCP_AGENT_CLIENT_NAME: frozenset(),
     MCP_AGENT_WRITER_CLIENT_NAME: MCP_WRITER_ALLOWED_ROUTES,
 }
+
+# /webhooks/card-auth claims "card-auth:<event_id>" in processed_webhook_events,
+# the table /processor-events claims raw event_ids in. ProcessorEventEnvelope
+# refuses event_ids with this prefix, so the two can never collide.
+CARD_AUTH_EVENT_KEY_PREFIX = "card-auth:"

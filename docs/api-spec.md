@@ -113,6 +113,12 @@ flag), and `created_at`.
 ### `POST /purchase`
 Request: `{ "research_record_id": "<id>", "user_id": "<researcher user id>", "expected_price_cents": <optional int> }`
 
+A stored result is returned before anything else is checked. A request that loses
+the claim to one that has meanwhile finished also gets that result; `409` only while
+the other is still in flight. With `Idempotency-Replay-Only: true` the route only
+replays: no completed purchase under the key is `404` (`409` if one is in flight),
+and nothing is claimed or charged.
+
 `expected_price_cents` is a guard, not an amount: if it is given and the record's
 price is different, the purchase is refused with `400` ("Price changed ...") and
 nothing is written. The MCP `confirm_purchase` tool always sends the price it quoted.
@@ -194,7 +200,7 @@ Simulates an inbound event from a card processor:
 ```json
 { "event_id": "evt_123", "event_type": "card_authorization", "record_id": "CENSUS-1880-004" }
 ```
-`event_id` is required and makes the route idempotent: it is claimed before the
+`event_id` is required (and `/processor-events` refuses ids starting with `card-auth:`, the prefix card-auth claims use in the shared table) and makes the route idempotent: it is claimed before the
 purchase runs (the same atomic-insert pattern as `/processor-events`), so a retried
 or replayed delivery returns the original response and charges once; one that
 arrives while the first is still in flight gets `409`. A failed attempt (`400`)

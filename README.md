@@ -276,7 +276,7 @@ Full endpoint reference, request/response shapes, and error codes:
 
 ## Testing strategy
 
-**197 tests** (3 of them concurrency tests that run on Postgres only), organized by what they're actually proving rather than by file
+**205 tests** (3 of them concurrency tests that run on Postgres only), organized by what they're actually proving rather than by file
 mechanics:
 
 | Category | What it proves | Example |

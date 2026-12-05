@@ -16,6 +16,10 @@ def get(db: Session, key: str) -> str | None:
     return record.response_body if record else None
 
 
+def exists(db: Session, key: str) -> bool:
+    return db.get(IdempotencyKey, key) is not None
+
+
 def try_claim(db: Session, key: str) -> bool:
     """
     Atomically claim `key` before the request is processed (not after — claiming

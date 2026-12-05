@@ -104,6 +104,21 @@ def test_turning_the_flag_off_stops_the_writer_at_once_and_deactivates_it(writes
     assert buy(writes_on, WRITER, key="after-off-2").status_code == 401
 
 
+def test_deactivating_the_writer_retires_its_key_so_another_client_can_take_it(writes_on, monkeypatch):
+    """The old hash would otherwise sit in the unique index and silently block the rotation."""
+    monkeypatch.setattr(settings, "enable_mcp_writes", False)
+    reseed()
+    monkeypatch.setattr(settings, "mcp_agent_api_key", settings.mcp_agent_writer_api_key)
+    reseed()
+    assert writes_on.get("/accounts", headers={"X-API-Key": settings.mcp_agent_writer_api_key}).status_code == 200
+    # That key now belongs to the read-only mcp-agent, not the retired writer.
+    assert buy(writes_on, {"X-API-Key": settings.mcp_agent_writer_api_key}, key="rotated").status_code == 403
+    with db_session() as db:
+        row = api_client_repository.get_by_name(db, MCP_AGENT_WRITER_CLIENT_NAME)
+        assert row is not None and row.is_active is False
+        assert row.api_key_hash != api_client_repository.hash_key(settings.mcp_agent_writer_api_key)
+
+
 def test_card_auth_still_works_for_the_processor_with_writes_on(writes_on):
     response = post_card_auth(writes_on, CARD_AUTH)
     assert response.status_code == 200

@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 
-from app.constants import PROCESSOR_WEBHOOK_CLIENT_NAME
+from app.constants import CARD_AUTH_EVENT_KEY_PREFIX, PROCESSOR_WEBHOOK_CLIENT_NAME
 from app.models.user import UserRole
 from app.repositories import api_client_repository, research_record_repository, user_repository
 from app.schemas.purchase import PurchaseResult
@@ -11,10 +11,10 @@ from app.services.payment_service import purchase_record
 def card_auth_event_key(event_id: str) -> str:
     """
     The processed_webhook_events key for a card-auth event. Prefixed so a
-    card-auth event_id can never collide with a /processor-events one: they
-    share the table but are separate namespaces.
+    card-auth event_id can't collide with a /processor-events one in the shared
+    table; ProcessorEventEnvelope refuses ids carrying the prefix.
     """
-    return f"card-auth:{event_id}"
+    return f"{CARD_AUTH_EVENT_KEY_PREFIX}{event_id}"
 
 
 def handle_card_authorization(db: Session, event: CardAuthorizationEvent) -> PurchaseResult:

@@ -19,7 +19,8 @@ def create_db_engine(url: str, **kwargs: Any) -> Engine:
 
     The workaround is the one SQLAlchemy documents for this dialect: turn off
     the driver's own transaction handling (isolation_level = None) and emit
-    BEGIN ourselves whenever SQLAlchemy starts a transaction. See
+    BEGIN ourselves whenever SQLAlchemy starts a transaction (IMMEDIATE; see
+    _emit_begin). See
     https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#serializable-isolation-savepoints-transactional-ddl
     Postgres needs none of this.
     """
@@ -35,7 +36,12 @@ def create_db_engine(url: str, **kwargs: Any) -> Engine:
 
     @event.listens_for(sqlite_engine, "begin")
     def _emit_begin(conn: Any) -> None:
-        conn.exec_driver_sql("BEGIN")
+        # IMMEDIATE, not a plain (deferred) BEGIN: a deferred transaction takes
+        # a SHARED lock on its first read, and two requests that both read and
+        # then write deadlock on the upgrade, so SQLite fails one at once with
+        # "database is locked". IMMEDIATE takes the write lock up front, so a
+        # second request waits (up to the driver's 5 s busy timeout) instead.
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
 
     return sqlite_engine
 

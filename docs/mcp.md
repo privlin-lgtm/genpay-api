@@ -98,7 +98,7 @@ read-only, unchanged. Purchases and refunds made by the tools are stamped
 | Tool | Does | Annotations |
 |---|---|---|
 | `prepare_purchase(user_id, record_id)` | Reads the user and `GET /records/{id}/quote`; returns the price, the 70/20/10 split settlement would post, and a `confirm_token`. Writes nothing. | `readOnlyHint` |
-| `confirm_purchase(confirm_token)` | Verifies the token, re-reads the record and refuses if the price changed, then `POST /purchase` with the token's user, record and `Idempotency-Key`, plus `expected_price_cents` so the API refuses a price change that lands in between. | `destructiveHint`, `idempotentHint` |
+| `confirm_purchase(confirm_token)` | Verifies the token's signature, then `POST /purchase` with the token's user, record, `Idempotency-Key` and `expected_price_cents`. The API returns a purchase already made with that key first, so a retry always gets the original, even after the price changed or the token expired; otherwise it refuses a changed price (400, nothing charged). An expired token is sent with `Idempotency-Replay-Only: true`, so it can only fetch an earlier purchase, never start one. | `destructiveHint`, `idempotentHint` |
 | `refund_purchase(authorization_id, reason?)` | `POST /purchases/{id}/refund`. A second refund is a tool error from the API's 400. | `destructiveHint`, `idempotentHint` |
 
 No tool takes an amount: the API always charges the record's stored price.
@@ -109,11 +109,11 @@ first.
 with `GENPAY_MCP_TOKEN_SECRET`, over the user, the record, the quoted price, a
 fresh `Idempotency-Key` and an expiry 15 minutes out
 (`mcp_server/confirm_token.py`). The signature is checked in constant time
-before the payload is parsed. A tampered, foreign or expired token is refused
-before any `POST` is sent. Reusing a token reuses its key, so a retried confirm
-returns the original purchase; if the first confirm is still in flight the API
-answers 409 and the tool says "call confirm_purchase again with the same
-confirm_token". The token secret lives only in the MCP server; the API never
+before the payload is parsed. A tampered or foreign token is refused before any
+`POST` is sent; an expired one only gets a replay-only lookup. Reusing a token
+reuses its key, so a retried confirm returns the original purchase; if the first
+confirm is still in flight the API answers 409 and the tool says "call
+confirm_purchase again with the same confirm_token". The token secret lives only in the MCP server; the API never
 sees it.
 
 Running with writes on (dev defaults):
@@ -143,8 +143,10 @@ an end-to-end purchase-to-reconciliation story, the stateless HTTP transport,
 error handling, the `mcp-agent` identity, config, seeding and the production
 guard. `tests/test_mcp_write_tools.py` does the same for the write tools: flag
 off/on, annotations, no amount inputs, prepare writing nothing, a double confirm
-buying once, tampered/expired/foreign/price-changed tokens refused with no
-`POST /purchase` sent, an in-flight confirm, concurrent confirms (Postgres), a
+buying once, tampered/foreign tokens refused with no `POST /purchase` sent,
+expired and price-changed confirms charging nothing, a retry after a lost answer
+returning the original even once the price changed or the token expired, an
+in-flight confirm, concurrent confirms (Postgres), a
 double refund, and an end-to-end prepare, confirm, refund, reconcile.
 `tests/test_mcp_writer_client.py` covers the API side: the flag, seeding and the
 writer's allowlist.

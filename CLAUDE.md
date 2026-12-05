@@ -25,7 +25,7 @@ along the way — is in [docs/incidents.md](docs/incidents.md),
 uvicorn app.main:app --reload
 
 # Tests
-pytest                              # healthy: 194 passed, 3 skipped (Postgres-only concurrency tests), ~8s
+pytest                              # healthy: 202 passed, 3 skipped (Postgres-only concurrency tests), ~9s
 
 # Lint / type-check / architecture contracts (all run in CI)
 ruff check app/ tests/ alembic/ mcp_server/   # healthy: "All checks passed!"
@@ -87,8 +87,10 @@ new write paths: services/repositories flush, `get_db()` commits.
 To let one insert fail without losing the request's earlier writes, wrap it in
 `db.begin_nested()` (a SAVEPOINT), as both claims do. On SQLite that only works
 because `app/database/db.py::create_db_engine` emits `BEGIN` itself (pysqlite
-doesn't before a SAVEPOINT; incident 3); build every engine, tests included,
-with that function.
+doesn't before a SAVEPOINT; incident 3) and makes it `BEGIN IMMEDIATE` (so two
+read-then-write requests on a file database wait instead of deadlocking). Build
+every engine with that function; the exceptions are `alembic/env.py` (DDL only)
+and `tests/test_ledger_account_repository.py`, whose comment says why.
 
 ### Double-entry ledger
 

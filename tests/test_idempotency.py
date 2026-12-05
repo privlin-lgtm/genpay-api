@@ -94,3 +94,48 @@ def test_reusing_a_key_for_a_failed_request_lets_a_corrected_retry_succeed(clien
         headers={"Idempotency-Key": "recoverable-key"},
     )
     assert retried.status_code == 200
+
+
+def _purchase_body(client) -> dict:
+    from tests.helpers import record_and_researcher
+
+    record, researcher = record_and_researcher(client)
+    return {"research_record_id": record["id"], "user_id": researcher["id"]}
+
+
+def test_replay_only_returns_a_completed_purchase(client):
+    body = _purchase_body(client)
+    first = client.post("/purchase", json=body, headers={"Idempotency-Key": "replay-me"})
+    replay = client.post(
+        "/purchase", json=body, headers={"Idempotency-Key": "replay-me", "Idempotency-Replay-Only": "true"}
+    )
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+
+
+def test_replay_only_never_starts_a_purchase(client):
+    from tests.helpers import row_counts
+
+    before = row_counts("authorizations", "idempotency_keys")
+    response = client.post(
+        "/purchase",
+        json=_purchase_body(client),
+        headers={"Idempotency-Key": "never-used", "Idempotency-Replay-Only": "true"},
+    )
+    assert response.status_code == 404
+    assert row_counts("authorizations", "idempotency_keys") == before
+
+
+def test_replay_only_on_an_in_flight_key_is_409(client):
+    from app.services import idempotency_service
+    from tests.helpers import db_session
+
+    with db_session() as db:
+        assert idempotency_service.try_claim(db, "in-flight")
+        db.commit()
+    response = client.post(
+        "/purchase",
+        json=_purchase_body(client),
+        headers={"Idempotency-Key": "in-flight", "Idempotency-Replay-Only": "true"},
+    )
+    assert response.status_code == 409

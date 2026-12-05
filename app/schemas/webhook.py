@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.constants import CARD_AUTH_EVENT_KEY_PREFIX
 
 
 class CardAuthorizationEvent(BaseModel):
@@ -43,6 +45,14 @@ class ProcessorEventEnvelope(BaseModel):
     event_type: ProcessorEventType
     occurred_at: datetime
     data: dict
+
+    @field_validator("event_id")
+    @classmethod
+    def _not_in_card_auth_namespace(cls, value: str) -> str:
+        # Card-auth claims share processed_webhook_events under this prefix.
+        if value.startswith(CARD_AUTH_EVENT_KEY_PREFIX):
+            raise ValueError(f"event_id may not start with {CARD_AUTH_EVENT_KEY_PREFIX!r}")
+        return value
 
 
 class MerchantReference(BaseModel):

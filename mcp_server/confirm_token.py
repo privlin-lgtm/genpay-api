@@ -59,7 +59,12 @@ def issue(
     return f"{body}.{_b64(_sign(secret, body))}", intent
 
 
-def verify(secret: str, token: str, now: float | None = None) -> PurchaseIntent:
+def verify(secret: str, token: str, now: float | None = None, allow_expired: bool = False) -> PurchaseIntent:
+    """
+    The intent a genuine token carries. A bad signature or shape is always
+    refused. An expired token is refused unless allow_expired, which
+    confirm_purchase uses only to replay a purchase the token already made.
+    """
     parts = token.split(".")
     if len(parts) != 3 or parts[0] != _VERSION:
         raise InvalidToken(_MALFORMED)
@@ -77,7 +82,7 @@ def verify(secret: str, token: str, now: float | None = None) -> PurchaseIntent:
         intent = PurchaseIntent(**json.loads(_unb64(parts[1])))
     except (ValueError, TypeError) as exc:  # unreachable unless the secret leaked
         raise InvalidToken(_MALFORMED) from exc
-    if (time.time() if now is None else now) >= intent.expires_at:
+    if not allow_expired and (time.time() if now is None else now) >= intent.expires_at:
         raise InvalidToken("This confirm_token has expired (15 minutes); call prepare_purchase again.")
     return intent
 

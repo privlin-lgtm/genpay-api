@@ -16,6 +16,11 @@ def get_cached_result(db: Session, key: str) -> str | None:
     return idempotency_key_repository.get(db, key)
 
 
+def is_claimed(db: Session, key: str) -> bool:
+    """True once any request has claimed `key`, finished or not."""
+    return idempotency_key_repository.exists(db, key)
+
+
 def try_claim(db: Session, key: str) -> bool:
     return idempotency_key_repository.try_claim(db, key)
 

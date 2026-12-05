@@ -17,6 +17,7 @@ router = APIRouter(tags=["payments"], dependencies=[Depends(require_api_key)])
 def purchase(
     data: PurchaseRequest,
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    replay_only: bool = Header(default=False, alias="Idempotency-Replay-Only"),
     client: ApiClient = Depends(require_api_key),
     db: Session = Depends(get_db),
 ) -> PurchaseResult:
@@ -25,14 +26,30 @@ def purchase(
     request (the client can never be sure whether the first attempt landed)
     creates a second real purchase — a second Authorization, Settlement, and set
     of ledger postings for what the client believes is one purchase.
+
+    A stored result is returned before anything else is checked, so a retry
+    always gets the original purchase. `Idempotency-Replay-Only: true` asks
+    only for that: with no completed purchase under the key it is 404 (409 if
+    one is in flight) and nothing is charged. The MCP confirm_purchase tool uses
+    it for a token that has expired, so a late retry can still learn about a
+    purchase that went through without being able to start a new one.
     """
     if cached := idempotency_service.get_cached_result(db, idempotency_key):
         return PurchaseResult.model_validate_json(cached)
 
+    if replay_only:
+        if idempotency_service.is_claimed(db, idempotency_key):
+            raise HTTPException(status_code=409, detail="A request with this Idempotency-Key is in progress")
+        raise HTTPException(status_code=404, detail="No completed purchase for this Idempotency-Key")
+
     if not idempotency_service.try_claim(db, idempotency_key):
+        # Lost the claim: another request holds the key. If it has finished by
+        # now (on Postgres the insert waited for it to commit), return its result.
+        if cached := idempotency_service.get_cached_result(db, idempotency_key):
+            return PurchaseResult.model_validate_json(cached)
         raise HTTPException(
             status_code=409,
-            detail="A request with this Idempotency-Key is already in progress or has completed",
+            detail="A request with this Idempotency-Key is already in progress",
         )
 
     try:
