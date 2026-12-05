@@ -13,7 +13,7 @@ import uvicorn
 
 from mcp_server.client import GenPayClient
 from mcp_server.config import load_config
-from mcp_server.server import build_server
+from mcp_server.server import WriteAccess, build_server
 
 
 def main() -> None:
@@ -35,7 +35,14 @@ def main() -> None:
 
     config = load_config()
     http = httpx2.Client(base_url=config.api_url, timeout=config.timeout_seconds)
-    server = build_server(GenPayClient(http, config.api_key))
+    writes = None
+    if config.enable_writes:
+        assert config.writer_api_key and config.token_secret  # load_config guarantees both
+        writes = WriteAccess(
+            client=GenPayClient(http, config.writer_api_key, key_env_var="GENPAY_MCP_WRITER_API_KEY"),
+            token_secret=config.token_secret,
+        )
+    server = build_server(GenPayClient(http, config.api_key), writes)
 
     if args.stdio:
         server.run("stdio")
