@@ -280,7 +280,7 @@ mechanics:
 |---|---|---|
 | Unit — pure logic | `revenue_split` needs zero DB or HTTP to test | Parametrized sweep across 14 amounts confirming the split always sums to the total |
 | Integration — API | End-to-end request/response contracts | A real `POST /purchase` produces exactly 4 posted transactions summing to the price |
-| Regression | A specific bug can't come back silently | The lost-update balance race, the SAVEPOINT/rollback finding, retry-after-failure for both idempotency mechanisms |
+| Regression | A specific bug can't come back silently | The lost-update balance race, the SAVEPOINT/pysqlite finding, concurrent refunds, retry-after-failure for both idempotency mechanisms |
 | Security | Auth and signature verification actually gate what they claim to | Missing/wrong API key, missing/invalid/stale webhook signature, all independently tested |
 | Concurrency-adjacent | Two sessions, simulating what one connection pool would see | `test_adjust_balance_reflects_a_concurrent_writers_change_not_a_stale_read` |
 

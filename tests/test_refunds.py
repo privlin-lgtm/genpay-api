@@ -73,3 +73,10 @@ def test_refund_reconciles_cleanly(client):
 
     report = client.get("/reconciliation").json()
     assert report["discrepancies"] == []
+
+
+def test_refund_records_which_client_reversed_it(client):
+    result, _ = _purchase(client)
+    refund = client.post(f"/purchases/{result['authorization_id']}/refund", json={}).json()
+    # Same caller (internal-admin) as the purchase, so the same client id.
+    assert refund["reversed_by_client_id"] == result["created_by_client_id"]

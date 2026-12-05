@@ -22,25 +22,34 @@ def purchase_record(
     db: Session,
     research_record_id: str,
     user_id: str,
-    amount_cents: int | None = None,
     created_by_client_id: str | None = None,
+    expected_price_cents: int | None = None,
 ) -> PurchaseResult:
     """
     Synchronous demo path: authorize and immediately settle a researcher's purchase
     of a research record in one call. Used by POST /purchase and the legacy
     POST /webhooks/card-auth endpoint, which don't model a separate approval step.
+
+    The amount is always the record's stored price_cents; no caller can supply
+    one. expected_price_cents is only a guard: when given (the MCP
+    confirm_purchase tool sends the price it quoted), a record whose price has
+    changed since is refused rather than charged at a price nobody confirmed.
     """
     record = research_record_repository.get(db, research_record_id)
     if record is None:
         raise ValueError(f"Research record not found: {research_record_id}")
+    if expected_price_cents is not None and expected_price_cents != record.price_cents:
+        raise ValueError(
+            f"Price changed: record {research_record_id} now costs {record.price_cents} cents, "
+            f"not the {expected_price_cents} cents expected"
+        )
 
     researcher = user_repository.get(db, user_id)
     if researcher is None:
         raise ValueError(f"User not found: {user_id}")
 
-    total_cents = amount_cents if amount_cents is not None else record.price_cents
     authorization = authorization_repository.create(
-        db, research_record_id, user_id, total_cents, created_by_client_id=created_by_client_id
+        db, research_record_id, user_id, record.price_cents, created_by_client_id=created_by_client_id
     )
     return settle_authorization(db, authorization.id)
 
@@ -129,24 +138,38 @@ def get_authorization(db: Session, authorization_id: str) -> Authorization | Non
     return authorization_repository.get(db, authorization_id)
 
 
-def refund_settlement(db: Session, authorization_id: str, reason: str | None = None) -> RefundResult:
+def refund_settlement(
+    db: Session,
+    authorization_id: str,
+    reason: str | None = None,
+    reversed_by_client_id: str | None = None,
+) -> RefundResult:
     """
     Fully reverses a settled purchase: posts a new set of transactions with each
-    original entry's type flipped (credit<->credit, same account, same amount),
+    original entry's type flipped (debit<->credit, same account, same amount),
     which nets every affected balance back to where it was before the purchase.
     The original transactions are never mutated — only flagged `reversed` for
     display — and the settlement itself moves settled -> reversed. The audit
     trail is additive: every row that was ever posted stays exactly as posted.
+
+    Two refunds of the same purchase at once must not both post a reversal.
+    The settlement row is read with SELECT ... FOR UPDATE (Postgres makes the
+    second refund wait for the first to commit), and the move to `reversed` is
+    a conditional UPDATE ... WHERE status = 'settled' done *before* any entry is
+    posted, so even without the lock only one refund can win; the loser raises
+    ValueError (400) and its transaction rolls back.
     """
     authorization = authorization_repository.get(db, authorization_id)
     if authorization is None:
         raise ValueError(f"Authorization not found: {authorization_id}")
 
-    settlement = settlement_repository.get_by_authorization(db, authorization_id)
+    settlement = settlement_repository.get_by_authorization_for_update(db, authorization_id)
     if settlement is None:
         raise ValueError(f"Authorization {authorization_id} has not been settled; nothing to refund")
     if settlement.status != SettlementStatus.settled:
         raise ValueError(f"Cannot refund a settlement in status '{settlement.status.value}'")
+
+    settlement = settlement_repository.mark_reversed(db, settlement, reversed_by_client_id=reversed_by_client_id)
 
     original_transactions = transaction_repository.list_for_settlement(db, settlement.id)
 
@@ -158,7 +181,6 @@ def refund_settlement(db: Session, authorization_id: str, reason: str | None = N
 
     for txn in original_transactions:
         transaction_repository.mark_reversed(db, txn.id)
-    settlement = settlement_repository.mark_reversed(db, settlement)
 
     return RefundResult(
         authorization_id=authorization.id,
@@ -166,6 +188,7 @@ def refund_settlement(db: Session, authorization_id: str, reason: str | None = N
         settlement_status=settlement.status,
         refunded_cents=settlement.settled_amount_cents,
         reason=reason,
+        reversed_by_client_id=settlement.reversed_by_client_id,
         transactions=[TransactionRead.model_validate(t) for t in reversal_transactions],
     )
 

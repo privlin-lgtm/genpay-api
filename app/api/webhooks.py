@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -20,16 +20,18 @@ require_valid_signature = verify_webhook_signature(settings.webhook_signing_secr
 
 
 @router.post("/card-auth", response_model=PurchaseResult)
-async def card_authorization(request: Request, db: Session = Depends(get_db)) -> PurchaseResult:
+def card_authorization(
+    db: Session = Depends(get_db),
+    raw_body: bytes = Depends(require_valid_signature),
+) -> PurchaseResult:
     """
     Legacy synchronous demo path — authorizes and settles a purchase in one call.
 
-    Parses the request body via model_validate_json() rather than letting FastAPI
-    inject an already-json.loads()'d dict: `amount` is a Decimal, and validating
-    straight from the raw JSON text lets pydantic-core read "5.99" as an exact
-    decimal instead of round-tripping it through a Python float first.
+    Requires the same X-GenPay-Signature as /processor-events: an unsigned,
+    tampered or stale request is a 401 before anything is read or written. The
+    amount charged is the record's stored price; a body carrying `amount` is a
+    422 (see CardAuthorizationEvent).
     """
-    raw_body = await request.body()
     try:
         event = CardAuthorizationEvent.model_validate_json(raw_body)
     except ValidationError as exc:

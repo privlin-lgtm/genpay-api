@@ -80,3 +80,38 @@ def test_purchase_with_unknown_record_returns_400(client):
         "/purchase", json={"research_record_id": "does-not-exist", "user_id": researcher["id"]}
     )
     assert response.status_code == 400
+
+
+def test_purchase_refuses_when_the_expected_price_no_longer_matches(client):
+    researcher = next(u for u in client.get("/users").json() if u["role"] == "researcher")
+    record = client.get("/records").json()[0]
+    ledger_before = client.get("/ledger").json()
+
+    response = client.post(
+        "/purchase",
+        json={
+            "research_record_id": record["id"],
+            "user_id": researcher["id"],
+            "expected_price_cents": record["price_cents"] - 1,
+        },
+        headers={"Idempotency-Key": "stale-quote"},
+    )
+    assert response.status_code == 400
+    assert "Price changed" in response.json()["detail"]
+    assert client.get("/ledger").json() == ledger_before
+
+
+def test_purchase_with_a_matching_expected_price_charges_the_record_price(client):
+    researcher = next(u for u in client.get("/users").json() if u["role"] == "researcher")
+    record = client.get("/records").json()[0]
+    response = client.post(
+        "/purchase",
+        json={
+            "research_record_id": record["id"],
+            "user_id": researcher["id"],
+            "expected_price_cents": record["price_cents"],
+        },
+        headers={"Idempotency-Key": "fresh-quote"},
+    )
+    assert response.status_code == 200
+    assert response.json()["total_cents"] == record["price_cents"]

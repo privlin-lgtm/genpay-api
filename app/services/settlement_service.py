@@ -25,11 +25,10 @@ def handle_card_authorization(db: Session, event: CardAuthorizationEvent) -> Pur
         user_id = researchers[0].id
 
     processor_client = api_client_repository.get_by_name(db, PROCESSOR_WEBHOOK_CLIENT_NAME)
-    amount_cents = round(event.amount * 100)
+    # No amount from the event: purchase_record charges the record's price.
     return purchase_record(
         db,
         research_record_id=record.id,
         user_id=user_id,
-        amount_cents=amount_cents,
         created_by_client_id=processor_client.id if processor_client else None,
     )

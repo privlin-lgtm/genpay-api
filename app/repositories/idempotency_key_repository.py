@@ -23,18 +23,17 @@ def try_claim(db: Session, key: str) -> bool:
     same key both pass a pre-check and both execute the real side effects, which
     is exactly what an idempotency key exists to prevent).
 
-    See processed_webhook_event_repository.try_claim's docstring for why this is
-    a plain insert+flush rather than one scoped by db.begin_nested(): a released
-    SAVEPOINT was found not to reliably survive-or-not-survive a later full
-    rollback as expected in this environment, and a plain flush doesn't have
-    that problem. This is only safe as the first write in its request.
+    The insert runs inside db.begin_nested() (a SAVEPOINT), so losing the claim
+    rolls back only this insert, not whatever the request already wrote. The
+    claim itself still commits or rolls back with the rest of the request via
+    get_db(), so a failed attempt doesn't burn the key. (This needs the pysqlite
+    BEGIN fix in app/database/db.py on SQLite; see incident 3.)
     """
-    db.add(IdempotencyKey(key=key, response_body=None))
     try:
-        db.flush()
+        with db.begin_nested():
+            db.add(IdempotencyKey(key=key, response_body=None))
         return True
     except IntegrityError:
-        db.rollback()
         return False
 
 

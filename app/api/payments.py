@@ -41,6 +41,7 @@ def purchase(
             research_record_id=data.research_record_id,
             user_id=data.user_id,
             created_by_client_id=client.id,
+            expected_price_cents=data.expected_price_cents,
         )
     except ValueError as exc:
         # get_db() rolls back this whole request on the exception, including the
@@ -65,17 +66,22 @@ class RefundRequest(BaseModel):
 
 @router.post("/purchases/{authorization_id}/refund", response_model=RefundResult)
 def refund_purchase(
-    authorization_id: str, data: RefundRequest | None = None, db: Session = Depends(get_db)
+    authorization_id: str,
+    data: RefundRequest | None = None,
+    client: ApiClient = Depends(require_api_key),
+    db: Session = Depends(get_db),
 ) -> RefundResult:
     """
     No Idempotency-Key here, unlike POST /purchase: a refund's own state machine
     (settled -> reversed) already makes a retry safe without one — a second call
     finds the settlement no longer `settled` and returns 400 rather than
     double-refunding, so there's no window where retrying silently repeats the
-    side effect the way an unprotected POST /purchase would.
+    side effect the way an unprotected POST /purchase would. Two refunds that
+    arrive at the same moment are serialised by a row lock and a conditional
+    update (see payment_service.refund_settlement): one wins, the other is 400.
     """
     reason = data.reason if data else None
     try:
-        return refund_settlement(db, authorization_id, reason=reason)
+        return refund_settlement(db, authorization_id, reason=reason, reversed_by_client_id=client.id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

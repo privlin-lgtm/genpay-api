@@ -1,20 +1,22 @@
 from datetime import datetime
-from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class CardAuthorizationEvent(BaseModel):
     """
     Payload for the legacy synchronous /webhooks/card-auth demo endpoint.
-    amount is a Decimal (not float) so "5.99" parses exactly instead of picking
-    up float representation error — only exact when the route parses the raw
-    JSON body via model_validate_json rather than a pre-parsed dict.
+
+    There is no amount: the charge is always the stored record's price_cents,
+    never a number the caller sends. extra="forbid" makes a body that still
+    carries `amount` a 422, so a caller learns the field is gone instead of
+    believing it was honoured.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     event_type: str
-    amount: Decimal
     record_id: str
     user_id: str | None = None
 
