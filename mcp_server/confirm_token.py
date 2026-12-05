@@ -32,6 +32,9 @@ class InvalidToken(ToolError):
     pass
 
 
+_MALFORMED = "This confirm_token is malformed; call prepare_purchase again."
+
+
 @dataclass(frozen=True)
 class PurchaseIntent:
     user_id: str
@@ -59,12 +62,12 @@ def issue(
 def verify(secret: str, token: str, now: float | None = None) -> PurchaseIntent:
     parts = token.split(".")
     if len(parts) != 3 or parts[0] != _VERSION:
-        raise InvalidToken("This confirm_token is malformed; call prepare_purchase again.")
+        raise InvalidToken(_MALFORMED)
     body = f"{parts[0]}.{parts[1]}"
     try:
         provided = _unb64(parts[2])
     except ValueError as exc:
-        raise InvalidToken("This confirm_token is malformed; call prepare_purchase again.") from exc
+        raise InvalidToken(_MALFORMED) from exc
     if not hmac.compare_digest(_sign(secret, body), provided):
         raise InvalidToken(
             "This confirm_token's signature doesn't match: it was altered or issued by another server. "
@@ -73,7 +76,7 @@ def verify(secret: str, token: str, now: float | None = None) -> PurchaseIntent:
     try:
         intent = PurchaseIntent(**json.loads(_unb64(parts[1])))
     except (ValueError, TypeError) as exc:  # unreachable unless the secret leaked
-        raise InvalidToken("This confirm_token is malformed; call prepare_purchase again.") from exc
+        raise InvalidToken(_MALFORMED) from exc
     if (time.time() if now is None else now) >= intent.expires_at:
         raise InvalidToken("This confirm_token has expired (15 minutes); call prepare_purchase again.")
     return intent

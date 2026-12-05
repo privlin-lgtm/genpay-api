@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from sqlalchemy.orm import Session
 
 from app.models.authorization import Authorization, AuthorizationStatus
@@ -17,7 +19,7 @@ from app.schemas.purchase import PurchaseQuote, PurchaseResult
 from app.schemas.refund import RefundResult
 from app.schemas.transaction import TransactionRead
 from app.services.ledger_service import LedgerEntry, post_entries
-from app.services.revenue_split import RevenueSplitConfig, split_amount
+from app.services.revenue_split import RevenueSplitConfig, RevenueSplitResult, split_amount
 
 
 def purchase_record(
@@ -92,9 +94,10 @@ def settle_authorization(
     if not researcher_account or not archive_account or not platform_account:
         raise ValueError("Required ledger accounts are missing (researcher, archive, or platform)")
 
-    archive_cents, transcriptionist_cents, platform_cents, transcriptionist_account = _split_for_record(
-        db, record, total_cents, split_config
-    )
+    split, transcriptionist_account = _split_for_record(db, record, total_cents, split_config)
+    archive_cents = split.archive_cents
+    transcriptionist_cents = split.transcriptionist_cents
+    platform_cents = split.platform_cents
 
     settlement = settlement_repository.create(db, authorization.id, total_cents)
 
@@ -125,28 +128,26 @@ def settle_authorization(
 
 def _split_for_record(
     db: Session, record: ResearchRecord, total_cents: int, split_config: RevenueSplitConfig | None = None
-) -> tuple[int, int, int, LedgerAccount | None]:
+) -> tuple[RevenueSplitResult, LedgerAccount | None]:
     """
-    (archive, transcriptionist, platform) cents for a purchase of `record`, and
-    the transcriptionist's ledger account. No assigned transcriptionist (or
-    their ledger account is missing): their share rolls into the platform
-    account rather than being lost. Shared by settlement and quotes, so a quote
-    shows exactly what settlement will post.
+    The split a purchase of `record` posts, and the transcriptionist's ledger
+    account. No assigned transcriptionist (or their ledger account is missing):
+    their share rolls into the platform account rather than being lost. Shared
+    by settlement and quotes, so a quote shows exactly what settlement posts.
     """
     split = split_amount(total_cents, split_config)
-    archive_cents = split.archive_cents
-    transcriptionist_cents = split.transcriptionist_cents
-    platform_cents = split.platform_cents
-
     transcriptionist_account = None
     if record.transcriptionist_user_id:
         transcriptionist_account = ledger_account_repository.get_by_owner_user(
             db, record.transcriptionist_user_id
         )
     if transcriptionist_account is None:
-        platform_cents += transcriptionist_cents
-        transcriptionist_cents = 0
-    return archive_cents, transcriptionist_cents, platform_cents, transcriptionist_account
+        split = replace(
+            split,
+            platform_cents=split.platform_cents + split.transcriptionist_cents,
+            transcriptionist_cents=0,
+        )
+    return split, transcriptionist_account
 
 
 def quote_record(db: Session, record_id: str) -> PurchaseQuote:
@@ -154,15 +155,15 @@ def quote_record(db: Session, record_id: str) -> PurchaseQuote:
     record = research_record_repository.get(db, record_id)
     if record is None:
         raise LookupError(f"Research record not found: {record_id}")
-    archive_cents, transcriptionist_cents, platform_cents, _ = _split_for_record(db, record, record.price_cents)
+    split, _ = _split_for_record(db, record, record.price_cents)
     return PurchaseQuote(
         record_id=record.id,
         record_reference=record.record_reference,
         title=record.title,
         price_cents=record.price_cents,
-        archive_cents=archive_cents,
-        transcriptionist_cents=transcriptionist_cents,
-        platform_cents=platform_cents,
+        archive_cents=split.archive_cents,
+        transcriptionist_cents=split.transcriptionist_cents,
+        platform_cents=split.platform_cents,
     )
 
 

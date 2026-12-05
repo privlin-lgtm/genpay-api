@@ -6,32 +6,35 @@ for these tests (it is off by default; see test_mcp_writer_client.py).
 """
 
 import asyncio
-import os
-import threading
-from contextlib import suppress
 from typing import Any
 
-import httpx2
 import pytest
-from fastapi.testclient import TestClient
 from mcp.client import Client
-from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 from sqlalchemy import text
 
 from app.config import settings
-from app.database.db import get_db
-from app.main import app
 from app.services import idempotency_service
 from mcp_server import confirm_token as tokens
 from mcp_server.client import GenPayClient
 from mcp_server.config import ConfigError, load_config
 from mcp_server.server import WriteAccess, build_server
-from tests.writes import enable_writes
+from tests.helpers import (
+    ON_SQLITE,
+    POSTGRES_ONLY_REASON,
+    Recorder,
+    call,
+    db_session,
+    hold_until_both_arrive,
+    list_tools,
+    record_and_researcher,
+    row_counts,
+    run_twice_concurrently,
+)
 
-ON_SQLITE = os.environ.get("TEST_DATABASE_URL", "sqlite:///:memory:").startswith("sqlite")
 SECRET = "test-token-secret-that-is-long-enough-0123456789"
 WRITE_TOOLS = {"prepare_purchase", "confirm_purchase", "refund_purchase"}
+TABLES = ("authorizations", "settlements", "transactions", "idempotency_keys")
 
 
 class Clock:
@@ -42,24 +45,9 @@ class Clock:
         return self.now
 
 
-class Recorder:
-    def __init__(self, http: TestClient) -> None:
-        self.requests: list[httpx2.Request] = []
-        http.event_hooks["request"].append(self.requests.append)
-
-    def posts(self, path: str) -> list[httpx2.Request]:
-        return [r for r in self.requests if r.method == "POST" and r.url.path == path]
-
-
 @pytest.fixture()
 def clock() -> Clock:
     return Clock()
-
-
-@pytest.fixture()
-def writes_on(client, monkeypatch):
-    enable_writes(monkeypatch)
-    return client
 
 
 @pytest.fixture()
@@ -74,14 +62,6 @@ def recorder(writes_on):
     return Recorder(writes_on)
 
 
-def call(server: MCPServer, tool: str, args: dict[str, Any] | None = None) -> CallToolResult:
-    async def run() -> CallToolResult:
-        async with Client(server) as mcp:
-            return await mcp.call_tool(tool, args or {})
-
-    return asyncio.run(run())
-
-
 def ok(result: CallToolResult) -> dict:
     assert not result.is_error, result.content
     assert result.structured_content is not None
@@ -94,31 +74,19 @@ def error_text(result: CallToolResult) -> str:
 
 
 def ids(client) -> tuple[str, str]:
-    record = client.get("/records").json()[0]
-    researcher = next(u for u in client.get("/users").json() if u["role"] == "researcher")
+    """(user_id, record_id) for prepare_purchase."""
+    record, researcher = record_and_researcher(client)
     return researcher["id"], record["id"]
 
 
 def counts() -> dict[str, int]:
-    gen = app.dependency_overrides[get_db]()
-    db = next(gen)
-    try:
-        return {
-            t: db.execute(text(f"SELECT COUNT(*) FROM {t}")).scalar_one()
-            for t in ("authorizations", "settlements", "transactions", "idempotency_keys")
-        }
-    finally:
-        gen.close()
+    return row_counts(*TABLES)
 
 
 def set_price(record_id: str, cents: int) -> None:
-    gen = app.dependency_overrides[get_db]()
-    db = next(gen)
-    try:
+    with db_session() as db:
         db.execute(text("UPDATE research_records SET price_cents = :p WHERE id = :id"), {"p": cents, "id": record_id})
         db.commit()
-    finally:
-        gen.close()
 
 
 def prepare(server, client) -> dict:
@@ -131,14 +99,6 @@ def assert_reconciles(client) -> None:
 
 
 # --- flag and config ------------------------------------------------------------
-
-
-def list_tools(server: MCPServer):
-    async def run():
-        async with Client(server) as mcp:
-            return (await mcp.list_tools()).tools
-
-    return asyncio.run(run())
 
 
 def test_write_tools_are_absent_without_write_access(client):
@@ -325,9 +285,7 @@ def test_in_flight_confirm_says_call_again_and_the_retry_completes(server, write
     key = tokens.verify(SECRET, proposal["confirm_token"], now=clock.now).idempotency_key
 
     # Another confirm with this token holds the claim but hasn't finished.
-    gen = app.dependency_overrides[get_db]()
-    db = next(gen)
-    try:
+    with db_session() as db:
         assert idempotency_service.try_claim(db, key)
         db.commit()
         message = error_text(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
@@ -335,42 +293,22 @@ def test_in_flight_confirm_says_call_again_and_the_retry_completes(server, write
         # That other attempt fails and rolls back, freeing the key.
         db.execute(text("DELETE FROM idempotency_keys WHERE key = :k"), {"k": key})
         db.commit()
-    finally:
-        gen.close()
 
     receipt = ok(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
     assert receipt["total_cents"] == proposal["price_cents"]
 
 
-@pytest.mark.skipif(ON_SQLITE, reason="SQLite has a single writer, so two confirms can't overlap; runs on Postgres")
+@pytest.mark.skipif(ON_SQLITE, reason=POSTGRES_ONLY_REASON)
 def test_concurrent_confirms_with_one_token_buy_once(server, writes_on, monkeypatch):
     proposal = prepare(server, writes_on)
     before = counts()
-
-    # Both requests get past the "already done?" read before either claims.
-    barrier = threading.Barrier(2)
     real_claim = idempotency_service.try_claim
+    # Both requests get past the "already done?" read before either claims.
+    hold_until_both_arrive(monkeypatch, idempotency_service, "try_claim")
 
-    def claim_after_barrier(db, key):
-        with suppress(threading.BrokenBarrierError):
-            barrier.wait(timeout=2)
-        return real_claim(db, key)
-
-    monkeypatch.setattr(idempotency_service, "try_claim", claim_after_barrier)
-
-    results: list[CallToolResult] = []
-    lock = threading.Lock()
-
-    def confirm() -> None:
-        result = call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]})
-        with lock:
-            results.append(result)
-
-    threads = [threading.Thread(target=confirm) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=30)
+    results = run_twice_concurrently(
+        lambda: call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]})
+    )
 
     winners = [r for r in results if not r.is_error]
     losers = [r for r in results if r.is_error]
@@ -384,7 +322,7 @@ def test_concurrent_confirms_with_one_token_buy_once(server, writes_on, monkeypa
     assert_reconciles(writes_on)
 
 
-def test_confirm_with_writes_off_at_the_api_is_refused(server, writes_on, monkeypatch, recorder):
+def test_confirm_with_writes_off_at_the_api_is_refused(server, writes_on, monkeypatch):
     token = prepare(server, writes_on)["confirm_token"]
     monkeypatch.setattr(settings, "enable_mcp_writes", False)
     message = error_text(call(server, "confirm_purchase", {"confirm_token": token}))

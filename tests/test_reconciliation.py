@@ -1,9 +1,9 @@
 import pytest
-from sqlalchemy import create_engine, update
+from sqlalchemy import update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.database.db import Base
+from app.database.db import Base, create_db_engine
 from app.database.seed_data import seed
 from app.models import historical_archive, ledger_account, research_record, transaction, user  # noqa: F401
 from app.models.ledger_account import LedgerAccount
@@ -35,9 +35,7 @@ def test_reconciliation_requires_api_key(client):
 
 @pytest.fixture()
 def db_session():
-    engine = create_engine(
-        "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    engine = create_db_engine("sqlite:///:memory:", poolclass=StaticPool)
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     session = Session()

@@ -148,18 +148,14 @@ def _register_write_tools(server: MCPServer, genpay: GenPayClient, writes: Write
         token, intent = tokens.issue(
             writes.token_secret, user["id"], quote["record_id"], quote["price_cents"], now=writes.clock()
         )
-        return PurchaseProposal(
-            confirm_token=token,
-            expires_at=datetime.fromtimestamp(intent.expires_at, UTC),
-            user_id=user["id"],
-            user_name=user["name"],
-            record_id=quote["record_id"],
-            record_reference=quote["record_reference"],
-            title=quote["title"],
-            price_cents=quote["price_cents"],
-            archive_cents=quote["archive_cents"],
-            transcriptionist_cents=quote["transcriptionist_cents"],
-            platform_cents=quote["platform_cents"],
+        return PurchaseProposal.model_validate(
+            {
+                **quote,
+                "confirm_token": token,
+                "expires_at": datetime.fromtimestamp(intent.expires_at, UTC),
+                "user_id": user["id"],
+                "user_name": user["name"],
+            }
         )
 
     @server.tool(

@@ -12,6 +12,9 @@ from app.repositories import ledger_account_repository
 
 @pytest.fixture()
 def SessionFactory():
+    # Deliberately a plain engine, not create_db_engine: this test interleaves two
+    # sessions on StaticPool's single shared :memory: connection, which only works
+    # while pysqlite leaves reads outside a transaction. It never uses a SAVEPOINT.
     engine = create_engine(
         "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )

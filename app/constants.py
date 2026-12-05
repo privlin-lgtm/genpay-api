@@ -8,10 +8,6 @@ PROCESSOR_WEBHOOK_CLIENT_NAME = "processor-webhook"
 # so anything it does is attributed to it and never to internal-admin.
 MCP_AGENT_CLIENT_NAME = "mcp-agent"
 
-# Clients that may only use safe methods (GET/HEAD/OPTIONS). Enforced by
-# require_api_key, so a leaked mcp-agent key can read but never write, whatever
-# tools the MCP server happens to expose.
-READ_ONLY_CLIENT_NAMES = frozenset({MCP_AGENT_CLIENT_NAME})
 
 # The MCP server's write tools (prepare/confirm purchase, refund) call the API
 # with this client's key, and only when ENABLE_MCP_WRITES is on. Kept separate
@@ -19,10 +15,18 @@ READ_ONLY_CLIENT_NAMES = frozenset({MCP_AGENT_CLIENT_NAME})
 MCP_AGENT_WRITER_CLIENT_NAME = "mcp-agent-writer"
 
 # The only non-GET routes mcp-agent-writer may call, as (method, route template).
-# Enforced by require_api_key through auth_service.write_denial.
 MCP_WRITER_ALLOWED_ROUTES = frozenset(
     {
         ("POST", "/purchase"),
         ("POST", "/purchases/{authorization_id}/refund"),
     }
 )
+
+# Restricted clients and the non-GET routes each may call; enforced by
+# require_api_key through auth_service.write_denial. An empty set means
+# read-only, so a leaked mcp-agent key can read but never write, whatever tools
+# the MCP server exposes. A client not listed here is unrestricted.
+CLIENT_WRITE_ALLOWLISTS: dict[str, frozenset[tuple[str, str]]] = {
+    MCP_AGENT_CLIENT_NAME: frozenset(),
+    MCP_AGENT_WRITER_CLIENT_NAME: MCP_WRITER_ALLOWED_ROUTES,
+}

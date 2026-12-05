@@ -36,10 +36,8 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "sqlite:///:memory:")
 def client():
     # create_db_engine applies the same pysqlite SAVEPOINT fix the app uses,
     # so the claims' begin_nested() behaves here exactly as in production.
-    if TEST_DATABASE_URL.startswith("sqlite"):
-        engine = create_db_engine(TEST_DATABASE_URL, poolclass=StaticPool)
-    else:
-        engine = create_db_engine(TEST_DATABASE_URL)
+    pool = {"poolclass": StaticPool} if TEST_DATABASE_URL.startswith("sqlite") else {}
+    engine = create_db_engine(TEST_DATABASE_URL, **pool)
 
     TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     # drop_all first: against a persistent DB (Postgres) a previous crashed run
@@ -78,3 +76,12 @@ def client():
     app.dependency_overrides.clear()
     Base.metadata.drop_all(bind=engine)
     engine.dispose()
+
+
+@pytest.fixture()
+def writes_on(client, monkeypatch):
+    """The `client` fixture with ENABLE_MCP_WRITES on and mcp-agent-writer seeded."""
+    from tests.helpers import enable_writes
+
+    enable_writes(monkeypatch)
+    return client

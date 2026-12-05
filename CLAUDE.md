@@ -151,11 +151,11 @@ path (which never has an X-API-Key of its own to look up), and `mcp-agent`
 identity. `mcp-agent` is checked separately from the rest of the seed, so an
 already-seeded database still gets it (and a rotated key) on the next
 startup. It is read-only at the API: `require_api_key` returns 403 for any
-non-GET request from a client in `READ_ONLY_CLIENT_NAMES`. A fourth,
+non-GET request (its entry in `CLIENT_WRITE_ALLOWLISTS` is empty). A fourth,
 `mcp-agent-writer` (`MCP_AGENT_WRITER_API_KEY`), exists only while
-`ENABLE_MCP_WRITES` is on (default off) and may write only to the routes in
-`MCP_WRITER_ALLOWED_ROUTES` (`POST /purchase`, the refund); see
-`auth_service.write_denial`.
+`ENABLE_MCP_WRITES` is on (default off) and may write only to
+`MCP_WRITER_ALLOWED_ROUTES` (`POST /purchase`, the refund). A new restricted
+client is one entry in `CLIENT_WRITE_ALLOWLISTS`; see `auth_service.write_denial`.
 
 ### Refunds
 

@@ -6,6 +6,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 API_KEY_HEADER = "X-API-Key"
 
 
+# Status -> (message prefix, fallback when the API sent no detail).
+_PREFIXED_ERRORS = {
+    400: ("GenPay refused the request", "bad request"),
+    403: ("GenPay refused this request", "forbidden"),
+    422: ("GenPay rejected the request", "invalid input"),
+}
+
+
 class StillProcessing(ToolError):
     """The API answered 409: a request with this Idempotency-Key is in flight."""
 
@@ -61,16 +69,13 @@ class GenPayClient:
         status = response.status_code
         if status == 401:
             raise ToolError(f"GenPay rejected the MCP server's API key; check {self._key_env_var}.")
-        if status == 403:
-            raise ToolError(f"GenPay refused this request: {_detail(response) or 'forbidden'}.")
         if status == 404:
             raise ToolError(_detail(response) or "Not found")
         if status == 409:
             raise StillProcessing(_detail(response) or "Conflict")
-        if status == 400:
-            raise ToolError(f"GenPay refused the request: {_detail(response) or 'bad request'}")
-        if status == 422:
-            raise ToolError(f"GenPay rejected the request: {_detail(response) or 'invalid input'}")
+        if status in _PREFIXED_ERRORS:
+            prefix, fallback = _PREFIXED_ERRORS[status]
+            raise ToolError(f"{prefix}: {_detail(response) or fallback}")
         if status >= 400:
             raise ToolError(f"GenPay API returned HTTP {status}.")
         try:

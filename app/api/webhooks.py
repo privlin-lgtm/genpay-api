@@ -10,7 +10,6 @@ from app.schemas.purchase import PurchaseResult
 from app.schemas.webhook import CardAuthorizationEvent, ProcessorEventEnvelope
 from app.security.webhook_signature import verify_webhook_signature
 from app.services import processor_event_service
-from app.services.processor_event_service import claim_event, handle_event
 from app.services.settlement_service import card_auth_event_key, handle_card_authorization
 
 logger = logging.getLogger("genpay.webhooks")
@@ -46,13 +45,16 @@ def card_authorization(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     key = card_auth_event_key(event.event_id)
-    if cached := processor_event_service.get_stored_response(db, key):
+    # Claim first: almost every delivery is new, so a read before the claim
+    # would be wasted. Only a lost claim looks for the stored response.
+    if not processor_event_service.claim_event(db, key, event.event_type):
+        cached = processor_event_service.get_stored_response(db, key)
+        if cached is None:
+            raise HTTPException(
+                status_code=409, detail=f"Event {event.event_id} is already being processed; retry shortly"
+            )
         logger.info("webhook.card_auth.replayed", extra={"event_id": event.event_id})
         return PurchaseResult.model_validate_json(cached)
-    if not processor_event_service.claim_event(db, key, event.event_type):
-        raise HTTPException(
-            status_code=409, detail=f"Event {event.event_id} is already being processed; retry shortly"
-        )
 
     try:
         result = handle_card_authorization(db, event)
@@ -87,12 +89,12 @@ def processor_events(
         "webhook.received", extra={"event_id": envelope.event_id, "event_type": envelope.event_type}
     )
 
-    if not claim_event(db, envelope.event_id, envelope.event_type):
+    if not processor_event_service.claim_event(db, envelope.event_id, envelope.event_type):
         logger.info("webhook.duplicate_ignored", extra={"event_id": envelope.event_id})
         return {"status": "ignored", "reason": "already_processed", "event_id": envelope.event_id}
 
     try:
-        result = handle_event(db, envelope)
+        result = processor_event_service.handle_event(db, envelope)
     except ValueError as exc:
         logger.error(
             "webhook.processing_failed",

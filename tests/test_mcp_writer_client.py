@@ -8,31 +8,19 @@ import pytest
 
 from app.config import settings
 from app.constants import MCP_AGENT_WRITER_CLIENT_NAME
-from app.database.db import get_db
-from app.main import app
 from app.repositories import api_client_repository
-from tests.signing import post_card_auth
-from tests.writes import READER, WRITER, enable_writes, reseed
+from tests.helpers import READER, WRITER, db_session, record_and_researcher, reseed, use_real_secrets
+from tests.signing import CARD_AUTH, post_card_auth
 
 
 def writer_row():
-    gen = app.dependency_overrides[get_db]()
-    db = next(gen)
-    try:
+    with db_session() as db:
         row = api_client_repository.get_by_name(db, MCP_AGENT_WRITER_CLIENT_NAME)
         return None if row is None else (row.id, row.is_active)
-    finally:
-        gen.close()
-
-
-def ids(client):
-    record = client.get("/records").json()[0]
-    researcher = next(u for u in client.get("/users").json() if u["role"] == "researcher")
-    return record, researcher
 
 
 def buy(client, headers, key="writer-purchase"):
-    record, researcher = ids(client)
+    record, researcher = record_and_researcher(client)
     return client.post(
         "/purchase",
         json={"research_record_id": record["id"], "user_id": researcher["id"]},
@@ -58,12 +46,6 @@ def test_flag_off_no_mcp_key_can_purchase(client):
 
 
 # --- flag on ------------------------------------------------------------------
-
-
-@pytest.fixture()
-def writes_on(client, monkeypatch):
-    enable_writes(monkeypatch)
-    return client
 
 
 def test_flag_on_seeds_an_active_writer(writes_on):
@@ -123,7 +105,7 @@ def test_turning_the_flag_off_stops_the_writer_at_once_and_deactivates_it(writes
 
 
 def test_card_auth_still_works_for_the_processor_with_writes_on(writes_on):
-    response = post_card_auth(writes_on, {"event_type": "card_authorization", "record_id": "CENSUS-1880-004"})
+    response = post_card_auth(writes_on, CARD_AUTH)
     assert response.status_code == 200
 
 
@@ -134,9 +116,7 @@ def test_production_refuses_the_default_writer_key_when_writes_are_on(monkeypatc
     from app import main
 
     monkeypatch.setattr(main.settings, "env", "production")
-    for name in ("secret_key", "webhook_signing_secret", "internal_api_key"):
-        monkeypatch.setattr(main.settings, name, f"real-{name}")
-    monkeypatch.setattr(main.settings, "mcp_agent_api_key", "real-mcp")
+    use_real_secrets(monkeypatch)
     monkeypatch.setattr(main.settings, "enable_mcp_writes", False)
     main._check_secrets_are_not_defaults()  # off: the unused default is fine
 

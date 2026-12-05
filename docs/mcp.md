@@ -71,7 +71,7 @@ client existed gets it on the next API startup.
 
 Read-only is enforced twice. The server only registers GET tools, and the API
 itself refuses the `mcp-agent` key on any non-GET request with 403
-(`READ_ONLY_CLIENT_NAMES` in `app/constants.py`, checked in `require_api_key`).
+(`CLIENT_WRITE_ALLOWLISTS` in `app/constants.py`, checked in `require_api_key`).
 So a leaked `mcp-agent` key can read the ledger but never write to it.
 
 Rotating `MCP_AGENT_API_KEY` takes effect on the next API startup: the stored

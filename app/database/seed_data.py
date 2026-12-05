@@ -86,46 +86,50 @@ def _ensure_mcp_agent(db: Session) -> None:
     early return above, so a dev database seeded before the MCP server existed
     still gets it on the next startup. Its stored key also follows
     MCP_AGENT_API_KEY: rotating the setting retires the old key (including the
-    public dev default) on the next startup instead of leaving it valid. Same
-    race handling as seed(): a concurrent cold start that got there first is fine.
+    public dev default) on the next startup instead of leaving it valid.
     """
-    existing = api_client_repository.get_by_name(db, MCP_AGENT_CLIENT_NAME)
-    wanted = api_client_repository.hash_key(settings.mcp_agent_api_key)
-    if existing is not None and existing.api_key_hash == wanted:
-        return
-    try:
-        if existing is None:
-            api_client_repository.create(db, MCP_AGENT_CLIENT_NAME, settings.mcp_agent_api_key)
-        else:
-            api_client_repository.set_key(db, existing, settings.mcp_agent_api_key)
-        db.commit()
-    except IntegrityError:
-        db.rollback()
+    _ensure_client(db, MCP_AGENT_CLIENT_NAME, settings.mcp_agent_api_key, active=None)
 
 
 def _ensure_mcp_writer(db: Session) -> None:
     """
-    mcp-agent-writer exists only while ENABLE_MCP_WRITES is on. On: create it,
-    or reactivate it and bring its key in line with MCP_AGENT_WRITER_API_KEY.
-    Off: never create it, and deactivate one left over from when the flag was
-    on, so its key stops authenticating at all (require_api_key also refuses
-    its writes while the flag is off, so this is belt and braces).
+    mcp-agent-writer exists only while ENABLE_MCP_WRITES is on: created (or
+    reactivated, key synced to MCP_AGENT_WRITER_API_KEY) when on, never created
+    and deactivated if left over when off. require_api_key also checks the flag
+    at request time, so this is the second layer, not the only one.
     """
-    existing = api_client_repository.get_by_name(db, MCP_AGENT_WRITER_CLIENT_NAME)
+    if settings.enable_mcp_writes:
+        _ensure_client(db, MCP_AGENT_WRITER_CLIENT_NAME, settings.mcp_agent_writer_api_key, active=True)
+    else:
+        _ensure_client(db, MCP_AGENT_WRITER_CLIENT_NAME, None, active=False)
+
+
+def _ensure_client(db: Session, name: str, raw_key: str | None, active: bool | None) -> None:
+    """
+    Bring one system client in line with settings. A missing client is created
+    with raw_key, unless active is False. An existing one gets its key hash
+    synced to raw_key (None leaves the key alone) and is_active set to `active`
+    (None leaves it alone, so an operator's deactivation of mcp-agent sticks).
+    Same race handling as seed(): a concurrent cold start that got there first
+    is fine.
+    """
+    existing = api_client_repository.get_by_name(db, name)
     try:
-        if not settings.enable_mcp_writes:
-            if existing is not None and existing.is_active:
-                api_client_repository.set_active(db, existing, False)
-                db.commit()
-            return
         if existing is None:
-            api_client_repository.create(db, MCP_AGENT_WRITER_CLIENT_NAME, settings.mcp_agent_writer_api_key)
-        else:
-            wanted = api_client_repository.hash_key(settings.mcp_agent_writer_api_key)
-            if existing.api_key_hash == wanted and existing.is_active:
+            if active is False or raw_key is None:
                 return
-            api_client_repository.set_key(db, existing, settings.mcp_agent_writer_api_key)
-            api_client_repository.set_active(db, existing, True)
+            api_client_repository.create(db, name, raw_key)
+        else:
+            rekey = raw_key is not None and existing.api_key_hash != api_client_repository.hash_key(raw_key)
+            reactivate = active is not None and existing.is_active != active
+            if not rekey and not reactivate:
+                return
+            if rekey:
+                assert raw_key is not None
+                api_client_repository.set_key(db, existing, raw_key)
+            if reactivate:
+                assert active is not None
+                api_client_repository.set_active(db, existing, active)
         db.commit()
     except IntegrityError:
         db.rollback()
