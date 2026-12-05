@@ -8,6 +8,15 @@ from app.schemas.webhook import CardAuthorizationEvent
 from app.services.payment_service import purchase_record
 
 
+def card_auth_event_key(event_id: str) -> str:
+    """
+    The processed_webhook_events key for a card-auth event. Prefixed so a
+    card-auth event_id can never collide with a /processor-events one: they
+    share the table but are separate namespaces.
+    """
+    return f"card-auth:{event_id}"
+
+
 def handle_card_authorization(db: Session, event: CardAuthorizationEvent) -> PurchaseResult:
     """Simulate a downstream card processor notifying us that a charge cleared."""
     if event.event_type != "card_authorization":

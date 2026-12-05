@@ -59,6 +59,9 @@ def row_counts() -> dict[str, int]:
 
 
 def post_card_auth(client, body: dict, *, signature: str | None = None, sign: bool = True):
+    # A fresh event_id: required since the replay fix, ignored by master's schema.
+    if "event_id" not in body:
+        body = {"event_id": f"evt_{time.monotonic_ns()}", **body}
     raw = json.dumps(body).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     if signature is not None:
@@ -105,7 +108,7 @@ def test_card_auth_tampered_signature_is_rejected(client):
 
 def test_card_auth_stale_signature_is_rejected(client):
     before = row_counts()
-    body = {**CARD_AUTH, "amount": 5.99}
+    body = {"event_id": "evt_stale", **CARD_AUTH, "amount": 5.99}
     raw = json.dumps(body).encode("utf-8")
     stale = sign_payload(settings.webhook_signing_secret, raw, timestamp=int(time.time()) - 301)
     response = post_card_auth(client, body, signature=stale)

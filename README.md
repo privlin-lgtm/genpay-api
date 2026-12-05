@@ -258,7 +258,7 @@ matches the sum of its transaction history — exactly the invariant
 ### Example: simulated card-processor webhook
 
 ```bash
-BODY='{"event_type":"card_authorization","record_id":"CENSUS-1880-004"}'
+BODY='{"event_id":"evt_demo_1","event_type":"card_authorization","record_id":"CENSUS-1880-004"}'
 SECRET="change-me"
 TS=$(date +%s)
 SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | cut -d' ' -f2)
@@ -276,7 +276,7 @@ Full endpoint reference, request/response shapes, and error codes:
 
 ## Testing strategy
 
-**190 tests** (2 of them concurrency tests that run on Postgres only), organized by what they're actually proving rather than by file
+**197 tests** (3 of them concurrency tests that run on Postgres only), organized by what they're actually proving rather than by file
 mechanics:
 
 | Category | What it proves | Example |

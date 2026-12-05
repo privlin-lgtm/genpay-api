@@ -35,6 +35,14 @@ def claim_event(db: Session, event_id: str, event_type: str) -> bool:
     return processed_webhook_event_repository.try_claim(db, event_id, event_type)
 
 
+def get_stored_response(db: Session, event_id: str) -> str | None:
+    return processed_webhook_event_repository.get_response(db, event_id)
+
+
+def store_response(db: Session, event_id: str, response_body: str) -> None:
+    processed_webhook_event_repository.store_response(db, event_id, response_body)
+
+
 def handle_event(db: Session, envelope: ProcessorEventEnvelope) -> dict[str, Any]:
     handler = _HANDLERS.get(envelope.event_type)
     if handler is None:  # unreachable given the Literal type, kept as a defensive guard

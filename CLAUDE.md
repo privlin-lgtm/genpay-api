@@ -25,7 +25,7 @@ along the way — is in [docs/incidents.md](docs/incidents.md),
 uvicorn app.main:app --reload
 
 # Tests
-pytest                              # healthy: 188 passed, 2 skipped (Postgres-only concurrency tests), ~8s
+pytest                              # healthy: 194 passed, 3 skipped (Postgres-only concurrency tests), ~8s
 
 # Lint / type-check / architecture contracts (all run in CI)
 ruff check app/ tests/ alembic/ mcp_server/   # healthy: "All checks passed!"
@@ -120,9 +120,9 @@ that authorizes and settles in one call; both converge on
 `payment_service.settle_authorization` so revenue-split/ledger logic is never
 duplicated.
 
-Every `/processor-events` request (`/webhooks/card-auth` does step 1 only:
-it has no event_id, so a signed body replayed within 5 minutes buys again; a
-known gap):
+Every webhook request (`/processor-events` and `/webhooks/card-auth`; the
+latter claims `card-auth:<event_id>` and replays its stored response to a
+duplicate instead of answering "ignored"):
 1. Verifies `X-GenPay-Signature: t=<unix_ts>,v1=<hmac-sha256>` in constant
    time via `app/security/webhook_signature.py`, rejecting anything older
    than 5 minutes.

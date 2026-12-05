@@ -173,6 +173,8 @@ provisions its ledger account in the same call (`user_service.create_user`,
    - correct event_type ("card_authorization")
    - record_id resolves to a known ResearchRecord
    - no amount field (422): the charge is the record's price_cents
+   - event_id claimed before the purchase runs: a replay returns the
+     original result and charges once
         │
 3. Payment Service creates an Authorization row (status=authorized)
         │

@@ -33,3 +33,17 @@ def try_claim(db: Session, event_id: str, event_type: str) -> bool:
         return True
     except IntegrityError:
         return False
+
+
+def get_response(db: Session, event_id: str) -> str | None:
+    """The stored response for a completed event, or None (unknown, or still in flight)."""
+    row = db.get(ProcessedWebhookEvent, event_id)
+    return row.response_body if row else None
+
+
+def store_response(db: Session, event_id: str, response_body: str) -> None:
+    row = db.get(ProcessedWebhookEvent, event_id)
+    if row is None:
+        raise ValueError(f"No claim exists for webhook event: {event_id}")
+    row.response_body = response_body
+    db.flush()

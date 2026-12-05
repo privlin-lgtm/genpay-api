@@ -82,7 +82,7 @@ def test_card_auth_requires_an_event_id(client):
     body = event()
     del body["event_id"]
     before = count("authorizations")
-    assert post_card_auth(client, body).status_code == 422
+    assert post_card_auth(client, body, add_event_id=False).status_code == 422
     assert count("authorizations") == before
 
 

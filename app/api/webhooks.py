@@ -9,8 +9,9 @@ from app.config import settings
 from app.schemas.purchase import PurchaseResult
 from app.schemas.webhook import CardAuthorizationEvent, ProcessorEventEnvelope
 from app.security.webhook_signature import verify_webhook_signature
+from app.services import processor_event_service
 from app.services.processor_event_service import claim_event, handle_event
-from app.services.settlement_service import handle_card_authorization
+from app.services.settlement_service import card_auth_event_key, handle_card_authorization
 
 logger = logging.getLogger("genpay.webhooks")
 
@@ -31,16 +32,35 @@ def card_authorization(
     tampered or stale request is a 401 before anything is read or written. The
     amount charged is the record's stored price; a body carrying `amount` is a
     422 (see CardAuthorizationEvent).
+
+    Idempotent per event_id, with the same claim-before-handler pattern as
+    /processor-events: a duplicate delivery (a retry, or a signed request
+    replayed inside the 5-minute window) gets the original response and charges
+    nothing; one that arrives while the first is still in flight gets 409. The
+    claim lives in the request's transaction, so a failed attempt (400) doesn't
+    burn the event_id.
     """
     try:
         event = CardAuthorizationEvent.model_validate_json(raw_body)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    key = card_auth_event_key(event.event_id)
+    if cached := processor_event_service.get_stored_response(db, key):
+        logger.info("webhook.card_auth.replayed", extra={"event_id": event.event_id})
+        return PurchaseResult.model_validate_json(cached)
+    if not processor_event_service.claim_event(db, key, event.event_type):
+        raise HTTPException(
+            status_code=409, detail=f"Event {event.event_id} is already being processed; retry shortly"
+        )
+
     try:
-        return handle_card_authorization(db, event)
+        result = handle_card_authorization(db, event)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    processor_event_service.store_response(db, key, result.model_dump_json())
+    return result
 
 
 @router.post("/processor-events")

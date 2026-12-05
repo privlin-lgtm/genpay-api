@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CardAuthorizationEvent(BaseModel):
@@ -16,6 +16,9 @@ class CardAuthorizationEvent(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # The processor's unique id for this delivery. Claimed before the purchase
+    # runs, so a retry or a replay inside the signature window charges once.
+    event_id: str = Field(min_length=1, max_length=200)
     event_type: str
     record_id: str
     user_id: str | None = None

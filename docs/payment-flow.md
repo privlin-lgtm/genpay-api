@@ -10,9 +10,10 @@ diagram this expands on.
   and `user_id`. Handled by [`app/api/payments.py`](../app/api/payments.py), which
   calls `payment_service.purchase_record` directly.
 - **Simulated card processor** — an external system (or a test script) calls
-  `POST /webhooks/card-auth` with `{event_type, record_id}`, signed with
+  `POST /webhooks/card-auth` with `{event_id, event_type, record_id}`, signed with
   `X-GenPay-Signature` (unsigned, tampered or stale is `401` before anything is
-  written). Handled by [`app/api/webhooks.py`](../app/api/webhooks.py) →
+  written). The `event_id` is claimed first, so a replay returns the original
+  result instead of buying again. Handled by [`app/api/webhooks.py`](../app/api/webhooks.py) →
   `settlement_service.handle_card_authorization`, which resolves `record_id` (a
   human-facing reference like `CENSUS-1880-004`) to a `ResearchRecord`, picks a
   researcher if `user_id` wasn't given, and then calls the *same*

@@ -192,8 +192,13 @@ for a cron or CI schedule to alert on. See
 ### `POST /webhooks/card-auth`
 Simulates an inbound event from a card processor:
 ```json
-{ "event_type": "card_authorization", "record_id": "CENSUS-1880-004" }
+{ "event_id": "evt_123", "event_type": "card_authorization", "record_id": "CENSUS-1880-004" }
 ```
+`event_id` is required and makes the route idempotent: it is claimed before the
+purchase runs (the same atomic-insert pattern as `/processor-events`), so a retried
+or replayed delivery returns the original response and charges once; one that
+arrives while the first is still in flight gets `409`. A failed attempt (`400`)
+doesn't burn the id.
 Requires the same `X-GenPay-Signature` header as `/webhooks/processor-events`
 (below): unsigned, tampered or older than 5 minutes is `401` before anything is
 read or written. There is no `amount`: the charge is always the record's
