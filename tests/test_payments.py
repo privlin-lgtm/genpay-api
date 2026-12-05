@@ -115,3 +115,30 @@ def test_purchase_with_a_matching_expected_price_charges_the_record_price(client
     )
     assert response.status_code == 200
     assert response.json()["total_cents"] == record["price_cents"]
+
+
+def test_quote_shows_the_split_settlement_posts_and_writes_nothing(client):
+    researcher = next(u for u in client.get("/users").json() if u["role"] == "researcher")
+    record = client.get("/records").json()[0]
+    ledger_before = client.get("/ledger").json()
+
+    quote = client.get(f"/records/{record['id']}/quote")
+    assert quote.status_code == 200
+    q = quote.json()
+    assert q["price_cents"] == record["price_cents"]
+    assert q["archive_cents"] + q["transcriptionist_cents"] + q["platform_cents"] == q["price_cents"]
+    assert client.get("/ledger").json() == ledger_before
+
+    bought = client.post(
+        "/purchase",
+        json={"research_record_id": record["id"], "user_id": researcher["id"]},
+        headers={"Idempotency-Key": "after-quote"},
+    ).json()
+    for part in ("archive_cents", "transcriptionist_cents", "platform_cents"):
+        assert bought[part] == q[part], part
+
+
+def test_quote_requires_an_api_key_and_a_real_record(client):
+    record = client.get("/records").json()[0]
+    assert client.get(f"/records/{record['id']}/quote", headers={"X-API-Key": "nope"}).status_code == 401
+    assert client.get("/records/not-a-record/quote").status_code == 404

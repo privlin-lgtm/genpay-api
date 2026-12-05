@@ -1,6 +1,8 @@
 from sqlalchemy.orm import Session
 
 from app.models.authorization import Authorization, AuthorizationStatus
+from app.models.ledger_account import LedgerAccount
+from app.models.research_record import ResearchRecord
 from app.models.settlement import SettlementStatus
 from app.models.transaction import TransactionType
 from app.repositories import (
@@ -11,7 +13,7 @@ from app.repositories import (
     transaction_repository,
     user_repository,
 )
-from app.schemas.purchase import PurchaseResult
+from app.schemas.purchase import PurchaseQuote, PurchaseResult
 from app.schemas.refund import RefundResult
 from app.schemas.transaction import TransactionRead
 from app.services.ledger_service import LedgerEntry, post_entries
@@ -84,28 +86,15 @@ def settle_authorization(
 
     total_cents = settled_amount_cents if settled_amount_cents is not None else authorization.amount_cents
 
-    split = split_amount(total_cents, split_config)
-    archive_cents = split.archive_cents
-    transcriptionist_cents = split.transcriptionist_cents
-    platform_cents = split.platform_cents
-
     researcher_account = ledger_account_repository.get_by_owner_user(db, authorization.user_id)
     archive_account = ledger_account_repository.get_by_owner_archive(db, record.archive_id)
     platform_account = ledger_account_repository.get_platform_account(db)
     if not researcher_account or not archive_account or not platform_account:
         raise ValueError("Required ledger accounts are missing (researcher, archive, or platform)")
 
-    transcriptionist_account = None
-    if record.transcriptionist_user_id:
-        transcriptionist_account = ledger_account_repository.get_by_owner_user(
-            db, record.transcriptionist_user_id
-        )
-
-    # No assigned transcriptionist (or their ledger account is missing) — their
-    # share rolls into the platform account rather than being lost.
-    if transcriptionist_account is None:
-        platform_cents += transcriptionist_cents
-        transcriptionist_cents = 0
+    archive_cents, transcriptionist_cents, platform_cents, transcriptionist_account = _split_for_record(
+        db, record, total_cents, split_config
+    )
 
     settlement = settlement_repository.create(db, authorization.id, total_cents)
 
@@ -131,6 +120,49 @@ def settle_authorization(
         platform_cents=platform_cents,
         created_by_client_id=authorization.created_by_client_id,
         transactions=[TransactionRead.model_validate(t) for t in transactions],
+    )
+
+
+def _split_for_record(
+    db: Session, record: ResearchRecord, total_cents: int, split_config: RevenueSplitConfig | None = None
+) -> tuple[int, int, int, LedgerAccount | None]:
+    """
+    (archive, transcriptionist, platform) cents for a purchase of `record`, and
+    the transcriptionist's ledger account. No assigned transcriptionist (or
+    their ledger account is missing): their share rolls into the platform
+    account rather than being lost. Shared by settlement and quotes, so a quote
+    shows exactly what settlement will post.
+    """
+    split = split_amount(total_cents, split_config)
+    archive_cents = split.archive_cents
+    transcriptionist_cents = split.transcriptionist_cents
+    platform_cents = split.platform_cents
+
+    transcriptionist_account = None
+    if record.transcriptionist_user_id:
+        transcriptionist_account = ledger_account_repository.get_by_owner_user(
+            db, record.transcriptionist_user_id
+        )
+    if transcriptionist_account is None:
+        platform_cents += transcriptionist_cents
+        transcriptionist_cents = 0
+    return archive_cents, transcriptionist_cents, platform_cents, transcriptionist_account
+
+
+def quote_record(db: Session, record_id: str) -> PurchaseQuote:
+    """What buying `record_id` would charge and how it would split. Writes nothing."""
+    record = research_record_repository.get(db, record_id)
+    if record is None:
+        raise LookupError(f"Research record not found: {record_id}")
+    archive_cents, transcriptionist_cents, platform_cents, _ = _split_for_record(db, record, record.price_cents)
+    return PurchaseQuote(
+        record_id=record.id,
+        record_reference=record.record_reference,
+        title=record.title,
+        price_cents=record.price_cents,
+        archive_cents=archive_cents,
+        transcriptionist_cents=transcriptionist_cents,
+        platform_cents=platform_cents,
     )
 
 

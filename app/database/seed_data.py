@@ -4,7 +4,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.constants import INTERNAL_ADMIN_CLIENT_NAME, MCP_AGENT_CLIENT_NAME, PROCESSOR_WEBHOOK_CLIENT_NAME
+from app.constants import (
+    INTERNAL_ADMIN_CLIENT_NAME,
+    MCP_AGENT_CLIENT_NAME,
+    MCP_AGENT_WRITER_CLIENT_NAME,
+    PROCESSOR_WEBHOOK_CLIENT_NAME,
+)
 from app.models.user import UserRole
 from app.repositories import api_client_repository, ledger_account_repository
 from app.schemas.historical_archive import HistoricalArchiveCreate
@@ -28,6 +33,7 @@ def seed(db: Session) -> None:
     "someone else already seeded it" and moves on.
     """
     _ensure_mcp_agent(db)
+    _ensure_mcp_writer(db)
 
     if ledger_account_repository.get_platform_account(db) is not None:
         return
@@ -92,6 +98,34 @@ def _ensure_mcp_agent(db: Session) -> None:
             api_client_repository.create(db, MCP_AGENT_CLIENT_NAME, settings.mcp_agent_api_key)
         else:
             api_client_repository.set_key(db, existing, settings.mcp_agent_api_key)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+
+
+def _ensure_mcp_writer(db: Session) -> None:
+    """
+    mcp-agent-writer exists only while ENABLE_MCP_WRITES is on. On: create it,
+    or reactivate it and bring its key in line with MCP_AGENT_WRITER_API_KEY.
+    Off: never create it, and deactivate one left over from when the flag was
+    on, so its key stops authenticating at all (require_api_key also refuses
+    its writes while the flag is off, so this is belt and braces).
+    """
+    existing = api_client_repository.get_by_name(db, MCP_AGENT_WRITER_CLIENT_NAME)
+    try:
+        if not settings.enable_mcp_writes:
+            if existing is not None and existing.is_active:
+                api_client_repository.set_active(db, existing, False)
+                db.commit()
+            return
+        if existing is None:
+            api_client_repository.create(db, MCP_AGENT_WRITER_CLIENT_NAME, settings.mcp_agent_writer_api_key)
+        else:
+            wanted = api_client_repository.hash_key(settings.mcp_agent_writer_api_key)
+            if existing.api_key_hash == wanted and existing.is_active:
+                return
+            api_client_repository.set_key(db, existing, settings.mcp_agent_writer_api_key)
+            api_client_repository.set_active(db, existing, True)
         db.commit()
     except IntegrityError:
         db.rollback()

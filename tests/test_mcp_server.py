@@ -301,20 +301,18 @@ def test_seed_backfills_mcp_agent_on_an_already_seeded_database():
         engine.dispose()
 
 
+def _real_secrets(monkeypatch, main) -> None:
+    for name in ("secret_key", "webhook_signing_secret", "internal_api_key"):
+        monkeypatch.setattr(main.settings, name, f"real-{name}")
+    monkeypatch.setattr(main.settings, "mcp_agent_api_key", "real-mcp-key")
+
+
 def test_production_refuses_the_default_mcp_agent_key(monkeypatch):
     from app import main
 
     monkeypatch.setattr(main.settings, "env", "production")
-    monkeypatch.setattr(
-        main,
-        "_DEFAULT_SECRETS",
-        {
-            "secret_key": "real-secret",
-            "webhook_signing_secret": "real-secret",
-            "internal_api_key": "real-secret",
-            "mcp_agent_api_key": "change-me-mcp",
-        },
-    )
+    _real_secrets(monkeypatch, main)
+    monkeypatch.setattr(main.settings, "mcp_agent_api_key", "change-me-mcp")
     with pytest.raises(RuntimeError, match="mcp_agent_api_key"):
         main._check_secrets_are_not_defaults()
 
@@ -322,14 +320,15 @@ def test_production_refuses_the_default_mcp_agent_key(monkeypatch):
 def test_production_guard_is_wired_to_the_mcp_agent_setting():
     from app import main
 
-    assert main._DEFAULT_SECRETS["mcp_agent_api_key"] == settings.mcp_agent_api_key
+    assert main._default_secrets()["mcp_agent_api_key"] == settings.mcp_agent_api_key
 
 
 def test_production_accepts_a_real_secret_that_starts_with_change_me(monkeypatch):
     from app import main
 
     monkeypatch.setattr(main.settings, "env", "production")
-    monkeypatch.setattr(main, "_DEFAULT_SECRETS", {"mcp_agent_api_key": "change-me-not-a-default-9f3"})
+    _real_secrets(monkeypatch, main)
+    monkeypatch.setattr(main.settings, "mcp_agent_api_key", "change-me-not-a-default-9f3")
     main._check_secrets_are_not_defaults()
 
 

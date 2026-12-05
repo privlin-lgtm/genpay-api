@@ -15,6 +15,18 @@ class PurchaseRequest(BaseModel):
     expected_price_cents: int | None = Field(default=None, ge=0)
 
 
+class PurchaseQuote(BaseModel):
+    """GET /records/{id}/quote: the price and the split settlement would post. Nothing is written."""
+
+    record_id: str
+    record_reference: str
+    title: str
+    price_cents: int
+    archive_cents: int
+    transcriptionist_cents: int
+    platform_cents: int
+
+
 class PurchaseResult(BaseModel):
     authorization_id: str
     settlement_id: str

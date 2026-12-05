@@ -12,6 +12,12 @@ class Settings(BaseSettings):
     # Key for the mcp-agent ApiClient. Must differ from internal_api_key: keys
     # are looked up by hash, so two clients can't share one.
     mcp_agent_api_key: str = "change-me-mcp"
+    # Off by default. When off, the mcp-agent-writer client is not seeded (an
+    # existing one is deactivated) and no MCP key can write anything. When on,
+    # mcp-agent-writer (key MCP_AGENT_WRITER_API_KEY) may call exactly
+    # POST /purchase and POST /purchases/{id}/refund, plus GETs.
+    enable_mcp_writes: bool = False
+    mcp_agent_writer_api_key: str = "change-me-mcp-writer"
 
     # Revenue split, in basis points (1% = 100 bps) so the default 70/20/10 split
     # is exact integer math with no floating-point representation error. Override
