@@ -15,11 +15,8 @@ class IdempotencyKey(Base):
     a second Authorization + Settlement + real ledger postings for the same
     purchase.
 
-    A key belongs to the client that sent it (client_id is part of the primary
-    key), so one client can neither read nor block another's purchase by
-    reusing its key. request_hash fingerprints the request body: the same key
-    with a different body is refused (422) instead of silently returning the
-    first purchase (validation finding 3, 6 Dec 2026).
+    The key belongs to the client that sent it (client_id is in the primary
+    key) and request_hash binds it to its first request; see idempotency_service.
     """
 
     __tablename__ = "idempotency_keys"

@@ -89,7 +89,7 @@ def test_every_route_commits_before_the_response():
         for dep in _get_db_dependants(route.dependant):
             checked += 1
             assert dep.scope == "function", (
-                f"{route.path}: Depends(get_db) must use scope='function' so the "
+                f"{route.path}: take the session as db: DbSession (app/api/deps.py) so the "
                 "commit happens before the response is sent (validation finding 1)"
             )
     assert checked > 0

@@ -29,13 +29,14 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.constants import INTERNAL_ADMIN_CLIENT_NAME
 from app.database.db import get_db
 from app.main import app
 from app.models.idempotency_key import IdempotencyKey
 from app.models.processed_webhook_event import ProcessedWebhookEvent
-from app.repositories import settlement_repository
+from app.repositories import api_client_repository, idempotency_key_repository, settlement_repository
 from app.security.webhook_signature import SIGNATURE_HEADER, sign_payload
-from app.services import idempotency_service, payment_service, processor_event_service
+from app.services import payment_service, processor_event_service
 from app.services.reconciliation_service import reconcile_all
 
 ON_SQLITE = os.environ.get("TEST_DATABASE_URL", "sqlite:///:memory:").startswith("sqlite")
@@ -235,12 +236,12 @@ def test_released_savepoint_is_undone_by_outer_rollback(client):
 
 
 def _admin_client_id(db: Session) -> str:
-    return db.execute(text("SELECT id FROM api_clients WHERE name = 'internal-admin'")).scalar_one()
+    return api_client_repository.get_by_name(db, INTERNAL_ADMIN_CLIENT_NAME).id
 
 
 CLAIMS = [
     pytest.param(
-        lambda db, key: idempotency_service.try_claim(db, _admin_client_id(db), key, "request-hash"),
+        lambda db, key: idempotency_key_repository.try_claim(db, _admin_client_id(db), key, "request-hash"),
         id="idempotency-key",
     ),
     pytest.param(lambda db, key: processor_event_service.claim_event(db, key, "probe"), id="webhook-event"),

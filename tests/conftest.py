@@ -1,11 +1,16 @@
 import os
 
+# Before anything imports app: the app's own engine (and the lifespan's
+# create_all + seed, which TestClient runs) must never reach the developer's
+# configured DATABASE_URL (validation finding 5; tests/test_test_isolation.py).
+# Requests use the per-test engine below through the get_db override.
+os.environ["DATABASE_URL"] = "sqlite://"
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-import app.main as app_main
 from app.config import settings
 from app.database.db import Base, create_db_engine, get_db
 from app.database.seed_data import seed
@@ -34,7 +39,7 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "sqlite:///:memory:")
 
 
 @pytest.fixture()
-def client(monkeypatch):
+def client():
     # create_db_engine applies the same pysqlite SAVEPOINT fix the app uses,
     # so the claims' begin_nested() behaves here exactly as in production.
     pool = {"poolclass": StaticPool} if TEST_DATABASE_URL.startswith("sqlite") else {}
@@ -61,11 +66,6 @@ def client(monkeypatch):
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
-    # TestClient runs the app's lifespan (create_all + seed). Point it at the
-    # test engine too, or it writes to settings.database_url, the developer's
-    # real database (validation finding 5; tests/test_test_isolation.py).
-    monkeypatch.setattr(app_main, "engine", engine)
-    monkeypatch.setattr(app_main, "SessionLocal", TestSessionLocal)
 
     db = TestSessionLocal()
     try:

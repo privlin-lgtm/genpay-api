@@ -14,6 +14,8 @@ from mcp.types import CallToolResult
 from sqlalchemy import text
 
 from app.config import settings
+from app.constants import MCP_AGENT_WRITER_CLIENT_NAME
+from app.repositories import idempotency_key_repository
 from app.schemas.purchase import PurchaseRequest
 from app.services import idempotency_service
 from mcp_server import confirm_token as tokens
@@ -25,6 +27,7 @@ from tests.helpers import (
     POSTGRES_ONLY_REASON,
     Recorder,
     call,
+    client_id,
     db_session,
     hold_until_both_arrive,
     list_tools,
@@ -312,10 +315,11 @@ def test_in_flight_confirm_says_call_again_and_the_retry_completes(server, write
         )
     )
 
+    writer_id = client_id(MCP_AGENT_WRITER_CLIENT_NAME)
+
     # Another confirm with this token holds the claim but hasn't finished.
     with db_session() as db:
-        writer_id = db.execute(text("SELECT id FROM api_clients WHERE name = 'mcp-agent-writer'")).scalar_one()
-        assert idempotency_service.try_claim(db, writer_id, key, request_hash)
+        assert idempotency_key_repository.try_claim(db, writer_id, key, request_hash)
         db.commit()
         message = error_text(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
         assert "Call confirm_purchase again" in message
@@ -331,9 +335,9 @@ def test_in_flight_confirm_says_call_again_and_the_retry_completes(server, write
 def test_concurrent_confirms_with_one_token_buy_once(server, writes_on, monkeypatch):
     proposal = prepare(server, writes_on)
     before = counts()
-    real_claim = idempotency_service.try_claim
+    real_claim = idempotency_key_repository.try_claim
     # Both requests get past the "already done?" read before either claims.
-    hold_until_both_arrive(monkeypatch, idempotency_service, "try_claim")
+    hold_until_both_arrive(monkeypatch, idempotency_key_repository, "try_claim")
 
     results = run_twice_concurrently(
         lambda: call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]})
@@ -345,7 +349,7 @@ def test_concurrent_confirms_with_one_token_buy_once(server, writes_on, monkeypa
     assert len(receipts) == 2
     assert receipts[0]["authorization_id"] == receipts[1]["authorization_id"]
 
-    monkeypatch.setattr(idempotency_service, "try_claim", real_claim)
+    monkeypatch.setattr(idempotency_key_repository, "try_claim", real_claim)
     retry = ok(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
     assert retry["authorization_id"] == receipts[0]["authorization_id"]
     assert counts()["authorizations"] == before["authorizations"] + 1

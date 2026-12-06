@@ -62,13 +62,8 @@ def get_db() -> Generator[Session, None, None]:
     everything written so far, so a partially-applied purchase or ledger posting
     can never be left committed to disk.
 
-    Every route must declare it as Depends(get_db, scope="function"). FastAPI's
-    default scope for a yield dependency runs the code after `yield` only after
-    the response has been sent, so a commit that failed there still left the
-    client holding a 200 and a receipt for a purchase that was never saved
-    (validation finding 1, 6 Dec 2026). "function" commits before the response
-    goes out, so a failed commit is a 500. tests/test_commit_before_response.py
-    checks every route.
+    Routes take it as app.api.deps.DbSession (scope="function"), so this commit
+    runs before the response is sent; see the comment there.
     """
     db = SessionLocal()
     try:

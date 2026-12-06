@@ -69,10 +69,7 @@ def _handle_authorization_created(db: Session, data: dict) -> dict[str, Any]:
     if user_repository.get(db, payload.merchant_reference.user_id) is None:
         raise ValueError(f"Unknown user_id: {payload.merchant_reference.user_id}")
 
-    # Council rule 2: the amount comes from the record, never the caller. The
-    # authorization's amount is what settlement.completed later charges, so an
-    # event whose amount differs from the price (even a signed one) is refused
-    # here rather than settled (validation finding 2, 6 Dec 2026).
+    # Council rule 2: the amount comes from the record, never the event (validation finding 2).
     if payload.amount_cents != record.price_cents:
         raise ValueError(
             f"amount_cents {payload.amount_cents} does not match the record price {record.price_cents}"

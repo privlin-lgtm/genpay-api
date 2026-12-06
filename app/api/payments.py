@@ -1,8 +1,7 @@
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_api_key
+from app.api.deps import DbSession, require_api_key
 from app.models.api_client import ApiClient
 from app.models.authorization import Authorization
 from app.schemas.purchase import PurchaseDetail, PurchaseRequest, PurchaseResult
@@ -15,11 +14,11 @@ router = APIRouter(tags=["payments"], dependencies=[Depends(require_api_key)])
 
 @router.post("/purchase", response_model=PurchaseResult)
 def purchase(
+    db: DbSession,
     data: PurchaseRequest,
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
     replay_only: bool = Header(default=False, alias="Idempotency-Replay-Only"),
     client: ApiClient = Depends(require_api_key),
-    db: Session = Depends(get_db, scope="function"),
 ) -> PurchaseResult:
     """
     Idempotency-Key is required: without it, a client retry after a timed-out
@@ -37,30 +36,21 @@ def purchase(
     A key belongs to the caller that sent it and to the request it was first
     used for: the same key with a different body is 422, not the old purchase.
     """
-    request_hash = idempotency_service.fingerprint(data)
     try:
-        if cached := idempotency_service.get_cached_result(db, client.id, idempotency_key, request_hash):
-            return PurchaseResult.model_validate_json(cached)
-
-        if replay_only:
-            if idempotency_service.is_claimed(db, client.id, idempotency_key):
-                raise HTTPException(status_code=409, detail="A request with this Idempotency-Key is in progress")
-            raise HTTPException(status_code=404, detail="No completed purchase for this Idempotency-Key")
-
-        if not idempotency_service.try_claim(db, client.id, idempotency_key, request_hash):
-            # Lost the claim: another request holds the key. If it has finished by
-            # now (on Postgres the insert waited for it to commit), return its result.
-            if cached := idempotency_service.get_cached_result(db, client.id, idempotency_key, request_hash):
-                return PurchaseResult.model_validate_json(cached)
-            raise HTTPException(
-                status_code=409,
-                detail="A request with this Idempotency-Key is already in progress",
-            )
+        outcome = idempotency_service.begin(
+            db, client.id, idempotency_key, idempotency_service.fingerprint(data), replay_only=replay_only
+        )
     except idempotency_service.IdempotencyKeyReused as exc:
         raise HTTPException(
             status_code=422,
             detail="This Idempotency-Key was already used for a different request. Use a new key for a new purchase.",
         ) from exc
+    if isinstance(outcome, str):  # the stored result of the original request
+        return PurchaseResult.model_validate_json(outcome)
+    if outcome is idempotency_service.Outcome.IN_FLIGHT:
+        raise HTTPException(status_code=409, detail="A request with this Idempotency-Key is already in progress")
+    if outcome is idempotency_service.Outcome.UNUSED:
+        raise HTTPException(status_code=404, detail="No completed purchase for this Idempotency-Key")
 
     try:
         result = purchase_record(
@@ -80,7 +70,7 @@ def purchase(
 
 
 @router.get("/purchases/{authorization_id}", response_model=PurchaseDetail)
-def get_purchase(authorization_id: str, db: Session = Depends(get_db, scope="function")) -> Authorization:
+def get_purchase(authorization_id: str, db: DbSession) -> Authorization:
     authorization = get_authorization(db, authorization_id)
     if not authorization:
         raise HTTPException(status_code=404, detail="Purchase not found")
@@ -93,10 +83,10 @@ class RefundRequest(BaseModel):
 
 @router.post("/purchases/{authorization_id}/refund", response_model=RefundResult)
 def refund_purchase(
+    db: DbSession,
     authorization_id: str,
     data: RefundRequest | None = None,
     client: ApiClient = Depends(require_api_key),
-    db: Session = Depends(get_db, scope="function"),
 ) -> RefundResult:
     """
     No Idempotency-Key here, unlike POST /purchase: a refund's own state machine

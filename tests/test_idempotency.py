@@ -127,17 +127,16 @@ def test_replay_only_never_starts_a_purchase(client):
 
 
 def test_replay_only_on_an_in_flight_key_is_409(client):
-    from sqlalchemy import text
-
+    from app.constants import INTERNAL_ADMIN_CLIENT_NAME
+    from app.repositories import idempotency_key_repository
     from app.schemas.purchase import PurchaseRequest
-    from app.services import idempotency_service
-    from tests.helpers import db_session
+    from app.services.idempotency_service import fingerprint
+    from tests.helpers import client_id, db_session
 
     body = _purchase_body(client)
+    admin_id = client_id(INTERNAL_ADMIN_CLIENT_NAME)
     with db_session() as db:
-        admin_id = db.execute(text("SELECT id FROM api_clients WHERE name = 'internal-admin'")).scalar_one()
-        request_hash = idempotency_service.fingerprint(PurchaseRequest(**body))
-        assert idempotency_service.try_claim(db, admin_id, "in-flight", request_hash)
+        assert idempotency_key_repository.try_claim(db, admin_id, "in-flight", fingerprint(PurchaseRequest(**body)))
         db.commit()
     response = client.post(
         "/purchase",
@@ -182,13 +181,12 @@ def test_a_key_is_scoped_to_its_caller(client, monkeypatch):
     from tests.helpers import WRITER, enable_writes
 
     enable_writes(monkeypatch)
-    first, record = _purchase(client, idempotency_key="shared-key")
+    first, _ = _purchase(client, idempotency_key="shared-key")
     assert first.status_code == 200
 
-    researcher = next(u for u in client.get("/users").json() if u["role"] == "researcher")
     other = client.post(
         "/purchase",
-        json={"research_record_id": record["id"], "user_id": researcher["id"]},
+        json=_purchase_body(client),
         headers={**WRITER, "Idempotency-Key": "shared-key"},
     )
 

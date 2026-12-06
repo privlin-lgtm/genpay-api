@@ -2,9 +2,8 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
-from sqlalchemy.orm import Session
 
-from app.api.deps import get_db
+from app.api.deps import DbSession
 from app.config import settings
 from app.schemas.purchase import PurchaseResult
 from app.schemas.webhook import CardAuthorizationEvent, ProcessorEventEnvelope
@@ -21,7 +20,7 @@ require_valid_signature = verify_webhook_signature(settings.webhook_signing_secr
 
 @router.post("/card-auth", response_model=PurchaseResult)
 def card_authorization(
-    db: Session = Depends(get_db, scope="function"),
+    db: DbSession,
     raw_body: bytes = Depends(require_valid_signature),
 ) -> PurchaseResult:
     """
@@ -67,7 +66,7 @@ def card_authorization(
 
 @router.post("/processor-events")
 def processor_events(
-    db: Session = Depends(get_db, scope="function"),
+    db: DbSession,
     raw_body: bytes = Depends(require_valid_signature),
 ) -> dict:
     """

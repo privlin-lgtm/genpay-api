@@ -53,6 +53,16 @@ def row_counts(*tables: str) -> dict[str, int]:
         return {t: db.execute(text(f"SELECT COUNT(*) FROM {t}")).scalar_one() for t in tables}
 
 
+def client_id(name: str) -> str:
+    """The id of the seeded ApiClient called `name` (see app/constants.py)."""
+    from app.repositories import api_client_repository
+
+    with db_session() as db:
+        client = api_client_repository.get_by_name(db, name)
+        assert client is not None, f"no seeded client {name!r}"
+        return client.id
+
+
 def reseed() -> None:
     """Run startup seeding again on the test database (it commits for itself)."""
     with db_session() as db:
