@@ -234,8 +234,15 @@ def test_released_savepoint_is_undone_by_outer_rollback(client):
     assert count == 0
 
 
+def _admin_client_id(db: Session) -> str:
+    return db.execute(text("SELECT id FROM api_clients WHERE name = 'internal-admin'")).scalar_one()
+
+
 CLAIMS = [
-    pytest.param(lambda db, key: idempotency_service.try_claim(db, key), id="idempotency-key"),
+    pytest.param(
+        lambda db, key: idempotency_service.try_claim(db, _admin_client_id(db), key, "request-hash"),
+        id="idempotency-key",
+    ),
     pytest.param(lambda db, key: processor_event_service.claim_event(db, key, "probe"), id="webhook-event"),
 ]
 
@@ -248,7 +255,11 @@ def test_lost_claim_keeps_earlier_writes_in_the_request(client, claim):
 
     with db_session() as db:
         # An earlier write in the same request, then a claim that loses.
-        db.add(IdempotencyKey(key="earlier-write", response_body="{}"))
+        db.add(
+            IdempotencyKey(
+                client_id=_admin_client_id(db), key="earlier-write", request_hash="request-hash", response_body="{}"
+            )
+        )
         db.flush()
         assert claim(db, "contended-key") is False
         db.commit()

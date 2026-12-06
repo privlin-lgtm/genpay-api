@@ -139,7 +139,9 @@ duplicate instead of answering "ignored"):
 
 `POST /purchase` similarly requires an `Idempotency-Key` header, claimed
 before processing (same before-not-after pattern), so a retried request
-returns the original result instead of creating a duplicate purchase.
+returns the original result instead of creating a duplicate purchase. The key
+is scoped to `(client_id, key)` and bound to a SHA-256 of the request body, so
+reusing it for a different request is 422, not the first purchase.
 
 ### Auth
 

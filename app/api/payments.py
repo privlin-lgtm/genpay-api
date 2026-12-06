@@ -33,24 +33,34 @@ def purchase(
     one is in flight) and nothing is charged. The MCP confirm_purchase tool uses
     it for a token that has expired, so a late retry can still learn about a
     purchase that went through without being able to start a new one.
+
+    A key belongs to the caller that sent it and to the request it was first
+    used for: the same key with a different body is 422, not the old purchase.
     """
-    if cached := idempotency_service.get_cached_result(db, idempotency_key):
-        return PurchaseResult.model_validate_json(cached)
-
-    if replay_only:
-        if idempotency_service.is_claimed(db, idempotency_key):
-            raise HTTPException(status_code=409, detail="A request with this Idempotency-Key is in progress")
-        raise HTTPException(status_code=404, detail="No completed purchase for this Idempotency-Key")
-
-    if not idempotency_service.try_claim(db, idempotency_key):
-        # Lost the claim: another request holds the key. If it has finished by
-        # now (on Postgres the insert waited for it to commit), return its result.
-        if cached := idempotency_service.get_cached_result(db, idempotency_key):
+    request_hash = idempotency_service.fingerprint(data)
+    try:
+        if cached := idempotency_service.get_cached_result(db, client.id, idempotency_key, request_hash):
             return PurchaseResult.model_validate_json(cached)
+
+        if replay_only:
+            if idempotency_service.is_claimed(db, client.id, idempotency_key):
+                raise HTTPException(status_code=409, detail="A request with this Idempotency-Key is in progress")
+            raise HTTPException(status_code=404, detail="No completed purchase for this Idempotency-Key")
+
+        if not idempotency_service.try_claim(db, client.id, idempotency_key, request_hash):
+            # Lost the claim: another request holds the key. If it has finished by
+            # now (on Postgres the insert waited for it to commit), return its result.
+            if cached := idempotency_service.get_cached_result(db, client.id, idempotency_key, request_hash):
+                return PurchaseResult.model_validate_json(cached)
+            raise HTTPException(
+                status_code=409,
+                detail="A request with this Idempotency-Key is already in progress",
+            )
+    except idempotency_service.IdempotencyKeyReused as exc:
         raise HTTPException(
-            status_code=409,
-            detail="A request with this Idempotency-Key is already in progress",
-        )
+            status_code=422,
+            detail="This Idempotency-Key was already used for a different request. Use a new key for a new purchase.",
+        ) from exc
 
     try:
         result = purchase_record(
@@ -65,7 +75,7 @@ def purchase(
         # claim above — the key isn't burned, so a corrected retry can reuse it.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    idempotency_service.store_result(db, idempotency_key, result.model_dump_json())
+    idempotency_service.store_result(db, client.id, idempotency_key, result.model_dump_json())
     return result
 
 

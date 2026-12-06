@@ -4,28 +4,20 @@ from sqlalchemy.orm import Session
 from app.models.idempotency_key import IdempotencyKey
 
 
-def get(db: Session, key: str) -> str | None:
+def get(db: Session, client_id: str, key: str) -> IdempotencyKey | None:
     """
-    Returns the stored response for a completed request under this key, or None
-    if either no request has used this key yet, or one is still in flight (its
-    claim row exists but response_body hasn't been filled in). Both of those
-    cases are handled correctly by the caller: falling through to try_claim(),
-    which only succeeds for the genuinely-unclaimed case.
+    The row for this caller's key, or None if this caller hasn't used it. A row
+    whose response_body is still None is a claim whose request is in flight.
     """
-    record = db.get(IdempotencyKey, key)
-    return record.response_body if record else None
+    return db.get(IdempotencyKey, (client_id, key))
 
 
-def exists(db: Session, key: str) -> bool:
-    return db.get(IdempotencyKey, key) is not None
-
-
-def try_claim(db: Session, key: str) -> bool:
+def try_claim(db: Session, client_id: str, key: str, request_hash: str) -> bool:
     """
-    Atomically claim `key` before the request is processed (not after — claiming
-    after processing leaves a window where two concurrent requests under the
-    same key both pass a pre-check and both execute the real side effects, which
-    is exactly what an idempotency key exists to prevent).
+    Atomically claim `key` for `client_id` before the request is processed (not
+    after — claiming after processing leaves a window where two concurrent
+    requests under the same key both pass a pre-check and both execute the real
+    side effects, which is exactly what an idempotency key exists to prevent).
 
     The insert runs inside db.begin_nested() (a SAVEPOINT), so losing the claim
     rolls back only this insert, not whatever the request already wrote. The
@@ -35,14 +27,14 @@ def try_claim(db: Session, key: str) -> bool:
     """
     try:
         with db.begin_nested():
-            db.add(IdempotencyKey(key=key, response_body=None))
+            db.add(IdempotencyKey(client_id=client_id, key=key, request_hash=request_hash, response_body=None))
         return True
     except IntegrityError:
         return False
 
 
-def store_result(db: Session, key: str, response_body: str) -> None:
-    record = db.get(IdempotencyKey, key)
+def store_result(db: Session, client_id: str, key: str, response_body: str) -> None:
+    record = db.get(IdempotencyKey, (client_id, key))
     if record is None:
         raise ValueError(f"No claim exists for idempotency key: {key}")
     record.response_body = response_body

@@ -14,6 +14,7 @@ from mcp.types import CallToolResult
 from sqlalchemy import text
 
 from app.config import settings
+from app.schemas.purchase import PurchaseRequest
 from app.services import idempotency_service
 from mcp_server import confirm_token as tokens
 from mcp_server.client import GenPayClient
@@ -302,11 +303,19 @@ def test_retry_after_a_successful_confirm_returns_the_original(server, writes_on
 
 def test_in_flight_confirm_says_call_again_and_the_retry_completes(server, writes_on, clock):
     proposal = prepare(server, writes_on)
-    key = tokens.verify(SECRET, proposal["confirm_token"], now=clock.now).idempotency_key
+    intent = tokens.verify(SECRET, proposal["confirm_token"], now=clock.now)
+    key = intent.idempotency_key
+    # The same request confirm_purchase sends, so the claim matches its fingerprint.
+    request_hash = idempotency_service.fingerprint(
+        PurchaseRequest(
+            research_record_id=intent.record_id, user_id=intent.user_id, expected_price_cents=intent.price_cents
+        )
+    )
 
     # Another confirm with this token holds the claim but hasn't finished.
     with db_session() as db:
-        assert idempotency_service.try_claim(db, key)
+        writer_id = db.execute(text("SELECT id FROM api_clients WHERE name = 'mcp-agent-writer'")).scalar_one()
+        assert idempotency_service.try_claim(db, writer_id, key, request_hash)
         db.commit()
         message = error_text(call(server, "confirm_purchase", {"confirm_token": proposal["confirm_token"]}))
         assert "Call confirm_purchase again" in message

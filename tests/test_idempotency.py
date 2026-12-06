@@ -127,15 +127,71 @@ def test_replay_only_never_starts_a_purchase(client):
 
 
 def test_replay_only_on_an_in_flight_key_is_409(client):
+    from sqlalchemy import text
+
+    from app.schemas.purchase import PurchaseRequest
     from app.services import idempotency_service
     from tests.helpers import db_session
 
+    body = _purchase_body(client)
     with db_session() as db:
-        assert idempotency_service.try_claim(db, "in-flight")
+        admin_id = db.execute(text("SELECT id FROM api_clients WHERE name = 'internal-admin'")).scalar_one()
+        request_hash = idempotency_service.fingerprint(PurchaseRequest(**body))
+        assert idempotency_service.try_claim(db, admin_id, "in-flight", request_hash)
         db.commit()
     response = client.post(
         "/purchase",
-        json=_purchase_body(client),
+        json=body,
         headers={"Idempotency-Key": "in-flight", "Idempotency-Replay-Only": "true"},
     )
     assert response.status_code == 409
+
+
+# --- validation finding 3 (6 Dec 2026): a key belongs to one caller and one request ---
+
+
+def _second_record(client) -> dict:
+    archive = client.get("/archives").json()[0]
+    return client.post(
+        "/records",
+        json={"archive_id": archive["id"], "record_reference": "REC-OTHER", "title": "Other", "price_cents": 700},
+    ).json()
+
+
+def test_reusing_a_key_for_a_different_purchase_is_422_not_the_first_purchase(client):
+    first, record = _purchase(client, idempotency_key="reused-key")
+    assert first.status_code == 200
+    other = _second_record(client)
+
+    second, _ = _purchase(client, idempotency_key="reused-key", research_record_id=other["id"])
+
+    assert second.status_code == 422, f"got {second.status_code}: {second.text}"
+    assert "different request" in second.json()["detail"]
+    assert len(client.get("/ledger").json()) == 4  # still only the first purchase
+
+
+def test_changing_only_expected_price_under_the_same_key_is_also_a_different_request(client):
+    first, record = _purchase(client, idempotency_key="price-key")
+    assert first.status_code == 200
+    second, _ = _purchase(client, idempotency_key="price-key", expected_price_cents=record["price_cents"] + 1)
+    assert second.status_code == 422
+
+
+def test_a_key_is_scoped_to_its_caller(client, monkeypatch):
+    """Another client using the same key neither sees the first client's purchase nor is blocked by it."""
+    from tests.helpers import WRITER, enable_writes
+
+    enable_writes(monkeypatch)
+    first, record = _purchase(client, idempotency_key="shared-key")
+    assert first.status_code == 200
+
+    researcher = next(u for u in client.get("/users").json() if u["role"] == "researcher")
+    other = client.post(
+        "/purchase",
+        json={"research_record_id": record["id"], "user_id": researcher["id"]},
+        headers={**WRITER, "Idempotency-Key": "shared-key"},
+    )
+
+    assert other.status_code == 200, other.text
+    assert other.json()["authorization_id"] != first.json()["authorization_id"]
+    assert len(client.get("/ledger").json()) == 8  # two real purchases

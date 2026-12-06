@@ -129,6 +129,10 @@ purchase — needed because a client can never be sure whether a request that ti
 out actually landed. A second request with the same key that's still being
 processed (or was already claimed) gets `409`. Reusing a key after a request that
 *failed* (e.g. unknown record) is fine — the key isn't burned by a failed attempt.
+A key belongs to the client that sent it (another client's identical key is a
+separate key) and to the request it was first used for: the same key with a
+different body (another record, user or `expected_price_cents`) is `422`, never
+the earlier purchase.
 
 Authorizes and immediately settles the purchase at the record's `price_cents`,
 splitting revenue 70/20/10 (archive/transcriptionist/platform — the
