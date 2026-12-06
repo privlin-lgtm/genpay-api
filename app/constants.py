@@ -22,10 +22,17 @@ MCP_WRITER_ALLOWED_ROUTES = frozenset(
     }
 )
 
+# Clients that may make any non-GET request. Write access is deny-by-default:
+# a client in neither this set nor CLIENT_WRITE_ALLOWLISTS is read-only, so a
+# new client nobody remembered to configure can't write (validation finding 4,
+# 6 Dec 2026). processor-webhook is absent on purpose: it never authenticates
+# with a key (webhooks use their HMAC signature).
+UNRESTRICTED_WRITE_CLIENTS = frozenset({INTERNAL_ADMIN_CLIENT_NAME})
+
 # Restricted clients and the non-GET routes each may call; enforced by
 # require_api_key through auth_service.write_denial. An empty set means
 # read-only, so a leaked mcp-agent key can read but never write, whatever tools
-# the MCP server exposes. A client not listed here is unrestricted.
+# the MCP server exposes.
 CLIENT_WRITE_ALLOWLISTS: dict[str, frozenset[tuple[str, str]]] = {
     MCP_AGENT_CLIENT_NAME: frozenset(),
     MCP_AGENT_WRITER_CLIENT_NAME: MCP_WRITER_ALLOWED_ROUTES,

@@ -161,8 +161,10 @@ startup. It is read-only at the API: `require_api_key` returns 403 for any
 non-GET request (its entry in `CLIENT_WRITE_ALLOWLISTS` is empty). A fourth,
 `mcp-agent-writer` (`MCP_AGENT_WRITER_API_KEY`), exists only while
 `ENABLE_MCP_WRITES` is on (default off) and may write only to
-`MCP_WRITER_ALLOWED_ROUTES` (`POST /purchase`, the refund). A new restricted
-client is one entry in `CLIENT_WRITE_ALLOWLISTS`; see `auth_service.write_denial`.
+`MCP_WRITER_ALLOWED_ROUTES` (`POST /purchase`, the refund). Write access is
+deny-by-default: only `UNRESTRICTED_WRITE_CLIENTS` (`internal-admin`) may write
+anywhere, a client in `CLIENT_WRITE_ALLOWLISTS` only to its listed routes, and
+any other client is read-only; see `auth_service.write_denial`.
 
 ### Refunds
 
