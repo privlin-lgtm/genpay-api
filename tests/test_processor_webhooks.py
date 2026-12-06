@@ -364,3 +364,81 @@ def test_authorization_created_with_amount_not_matching_record_price_is_refused(
     )
     assert settled.status_code == 400
     assert "Unknown authorization_id" in settled.json()["detail"]["error"]["message"]
+
+
+def _created_and_approved(client, record, researcher) -> str:
+    processor_auth_id = f"auth_{uuid.uuid4().hex[:10]}"
+    for event_type, data in (
+        (
+            "authorization.created",
+            {
+                "authorization_id": processor_auth_id,
+                "merchant_reference": {"research_record_id": record["id"], "user_id": researcher["id"]},
+                "amount_cents": record["price_cents"],
+                "card_last4": "4242",
+                "card_network": "visa",
+            },
+        ),
+        (
+            "authorization.approved",
+            {
+                "authorization_id": processor_auth_id,
+                "hold_expires_at": (datetime.now(UTC) + timedelta(days=7)).isoformat(),
+            },
+        ),
+    ):
+        assert _post(client, _envelope(event_type, data)).status_code == 200
+    return processor_auth_id
+
+
+def test_settlement_batch_whose_total_disagrees_with_its_authorizations_is_refused(client):
+    """The batch total is checked, not ignored: a mismatch posts nothing (400, whole batch rolled back)."""
+    record, researcher = _seed_context(client)
+    auth_ids = [_created_and_approved(client, record, researcher) for _ in range(2)]
+
+    settled = _post(
+        client,
+        _envelope(
+            "settlement.completed",
+            {"settlement_batch_id": "stl_mismatch", "authorization_ids": auth_ids, "total_amount_cents": 1},
+        ),
+    )
+
+    assert settled.status_code == 400, settled.text
+    assert "total_amount_cents" in settled.json()["detail"]["error"]["message"]
+    assert client.get("/ledger").json() == []
+
+
+def test_an_authorization_stored_at_another_amount_never_settles(client):
+    """
+    Defence in depth for council rule 2: an authorization whose amount differs
+    from its record's price (e.g. one created by an event before the
+    authorization.created check existed) is refused at settlement too.
+    """
+    from app.repositories import authorization_repository
+    from tests.helpers import db_session
+
+    record, researcher = _seed_context(client)
+    processor_auth_id = f"auth_{uuid.uuid4().hex[:10]}"
+    with db_session() as db:
+        authorization = authorization_repository.create_pending(
+            db,
+            research_record_id=record["id"],
+            user_id=researcher["id"],
+            amount_cents=1,
+            external_reference=processor_auth_id,
+        )
+        authorization_repository.mark_approved(db, authorization)
+        db.commit()
+
+    settled = _post(
+        client,
+        _envelope(
+            "settlement.completed",
+            {"settlement_batch_id": "stl_old", "authorization_ids": [processor_auth_id], "total_amount_cents": 1},
+        ),
+    )
+
+    assert settled.status_code == 400, settled.text
+    assert "does not match the record price" in settled.json()["detail"]["error"]["message"]
+    assert client.get("/ledger").json() == []

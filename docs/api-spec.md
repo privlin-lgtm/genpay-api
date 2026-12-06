@@ -126,8 +126,9 @@ nothing is written. The MCP `confirm_purchase` tool always sends the price it qu
 Requires an `Idempotency-Key` header (any client-generated unique string). Retrying
 with the same key returns the original response instead of creating a second
 purchase — needed because a client can never be sure whether a request that timed
-out actually landed. A second request with the same key that's still being
-processed (or was already claimed) gets `409`. Reusing a key after a request that
+out actually landed. Under one key: the same body while the first request is
+still running gets `409`; the same body after it finished gets the stored result;
+a different body gets `422`. Reusing a key after a request that
 *failed* (e.g. unknown record) is fine — the key isn't burned by a failed attempt.
 A key belongs to the client that sent it (another client's identical key is a
 separate key) and to the request it was first used for: the same key with a

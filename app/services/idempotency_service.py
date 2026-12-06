@@ -18,6 +18,11 @@ from sqlalchemy.orm import Session
 from app.models.idempotency_key import IdempotencyKey
 from app.repositories import idempotency_key_repository
 
+# request_hash of rows carried over by migration d4e9a7c1f2b8, stored before
+# requests were fingerprinted. Such a row replays for its client whatever the
+# body, as every key did before, so a retry across the deploy isn't charged twice.
+LEGACY_REQUEST_HASH = "legacy"
+
 
 class IdempotencyKeyReused(Exception):
     """This caller already used the key for a request with a different body (the API answers 422)."""
@@ -44,21 +49,23 @@ def begin(
     Raises IdempotencyKeyReused when the key was used for a different request.
     """
     row = idempotency_key_repository.get(db, client_id, key)
-    if row is None:
-        if replay_only:
-            return Outcome.UNUSED
+    if row is None and replay_only:
+        return Outcome.UNUSED
+    # Two attempts: if the request that beat us to the key then rolled back, the
+    # key is free again, so claim it rather than answer "in progress".
+    for _ in range(2):
+        if row is not None:
+            return _existing(row, request_hash)
         if idempotency_key_repository.try_claim(db, client_id, key, request_hash):
             return Outcome.CLAIMED
         # Lost the claim. On Postgres the insert waited for the winner to commit,
         # so its row (and maybe its result) is visible now.
         row = idempotency_key_repository.get(db, client_id, key)
-        if row is None:  # the winner rolled back after we lost; it's free to retry
-            return Outcome.IN_FLIGHT
-    return _existing(row, request_hash)
+    return _existing(row, request_hash) if row is not None else Outcome.IN_FLIGHT
 
 
 def _existing(row: IdempotencyKey, request_hash: str) -> Outcome | str:
-    if row.request_hash != request_hash:
+    if row.request_hash not in (request_hash, LEGACY_REQUEST_HASH):
         raise IdempotencyKeyReused(row.key)
     if row.response_body is None:
         return Outcome.IN_FLIGHT

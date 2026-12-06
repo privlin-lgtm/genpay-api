@@ -151,6 +151,14 @@ def _handle_settlement_completed(db: Session, data: dict) -> dict[str, Any]:
             },
         )
 
+    # A batch whose stated total disagrees with what it settles is refused whole:
+    # the ValueError rolls back every settlement above (400).
+    settled_cents = sum(r["total_cents"] for r in results)
+    if settled_cents != payload.total_amount_cents:
+        raise ValueError(
+            f"total_amount_cents {payload.total_amount_cents} does not match the settled total {settled_cents}"
+        )
+
     return {"settlement_batch_id": payload.settlement_batch_id, "settlements": results}
 
 

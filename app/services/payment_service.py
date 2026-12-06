@@ -85,8 +85,13 @@ def settle_authorization(
     if record is None:
         raise ValueError(f"Research record not found: {authorization.research_record_id}")
 
-    # Always the authorization's amount, which both paths took from the record's price
-    # (council rule 2): there is no way for a caller to supply a different one.
+    # Council rule 2: the charge is the record's price. Both paths store it on the
+    # authorization; this also stops one stored at another amount (e.g. by an event
+    # accepted before authorization.created checked it) from ever settling.
+    if authorization.amount_cents != record.price_cents:
+        raise ValueError(
+            f"Authorization amount {authorization.amount_cents} does not match the record price {record.price_cents}"
+        )
     total_cents = authorization.amount_cents
 
     researcher_account = ledger_account_repository.get_by_owner_user(db, authorization.user_id)

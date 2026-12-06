@@ -193,3 +193,49 @@ def test_a_key_is_scoped_to_its_caller(client, monkeypatch):
     assert other.status_code == 200, other.text
     assert other.json()["authorization_id"] != first.json()["authorization_id"]
     assert len(client.get("/ledger").json()) == 8  # two real purchases
+
+
+def test_a_lost_claim_whose_winner_rolled_back_retries_instead_of_409(client, monkeypatch):
+    """If the request that beat us to the key rolled back, the key is free: claim it, don't answer 409."""
+    from app.repositories import idempotency_key_repository
+
+    real_claim = idempotency_key_repository.try_claim
+    calls = []
+
+    def lose_first(*args, **kwargs):
+        calls.append(1)
+        return False if len(calls) == 1 else real_claim(*args, **kwargs)
+
+    monkeypatch.setattr(idempotency_key_repository, "try_claim", lose_first)
+    response = client.post("/purchase", json=_purchase_body(client), headers={"Idempotency-Key": "winner-rolled-back"})
+
+    assert response.status_code == 200, response.text
+    assert len(calls) == 2
+
+
+def test_a_key_stored_before_request_fingerprints_still_replays(client):
+    """
+    Rows carried over by migration d4e9a7c1f2b8 have no fingerprint (request_hash
+    'legacy'). A retry of that purchase must still get its stored result, not a
+    second charge, so a legacy row replays for its client whatever the body.
+    """
+    from app.constants import INTERNAL_ADMIN_CLIENT_NAME
+    from app.models.idempotency_key import IdempotencyKey
+    from app.services.idempotency_service import LEGACY_REQUEST_HASH
+    from tests.helpers import client_id, db_session
+
+    first = client.post("/purchase", json=_purchase_body(client), headers={"Idempotency-Key": "fresh"})
+    admin_id = client_id(INTERNAL_ADMIN_CLIENT_NAME)
+    with db_session() as db:
+        db.add(
+            IdempotencyKey(
+                client_id=admin_id, key="from-before", request_hash=LEGACY_REQUEST_HASH, response_body=first.text
+            )
+        )
+        db.commit()
+
+    replay = client.post("/purchase", json=_purchase_body(client), headers={"Idempotency-Key": "from-before"})
+
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+    assert len(client.get("/ledger").json()) == 4  # no second purchase

@@ -26,8 +26,8 @@ def purchase(
     creates a second real purchase — a second Authorization, Settlement, and set
     of ledger postings for what the client believes is one purchase.
 
-    A stored result is returned before anything else is checked, so a retry
-    always gets the original purchase. `Idempotency-Replay-Only: true` asks
+    A retry with the same body gets the stored result before anything else is
+    checked (price, record), so it always gets the original purchase. `Idempotency-Replay-Only: true` asks
     only for that: with no completed purchase under the key it is 404 (409 if
     one is in flight) and nothing is charged. The MCP confirm_purchase tool uses
     it for a token that has expired, so a late retry can still learn about a
@@ -35,6 +35,7 @@ def purchase(
 
     A key belongs to the caller that sent it and to the request it was first
     used for: the same key with a different body is 422, not the old purchase.
+    See idempotency_service.begin.
     """
     try:
         outcome = idempotency_service.begin(
