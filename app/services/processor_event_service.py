@@ -63,17 +63,27 @@ def _handle_authorization_created(db: Session, data: dict) -> dict[str, Any]:
     # SQLite doesn't enforce foreign keys by default, so an invalid
     # research_record_id/user_id would otherwise insert silently and only
     # surface as a confusing failure later, at settlement time.
-    if research_record_repository.get(db, payload.merchant_reference.research_record_id) is None:
+    record = research_record_repository.get(db, payload.merchant_reference.research_record_id)
+    if record is None:
         raise ValueError(f"Unknown research_record_id: {payload.merchant_reference.research_record_id}")
     if user_repository.get(db, payload.merchant_reference.user_id) is None:
         raise ValueError(f"Unknown user_id: {payload.merchant_reference.user_id}")
+
+    # Council rule 2: the amount comes from the record, never the caller. The
+    # authorization's amount is what settlement.completed later charges, so an
+    # event whose amount differs from the price (even a signed one) is refused
+    # here rather than settled (validation finding 2, 6 Dec 2026).
+    if payload.amount_cents != record.price_cents:
+        raise ValueError(
+            f"amount_cents {payload.amount_cents} does not match the record price {record.price_cents}"
+        )
 
     processor_client = api_client_repository.get_by_name(db, PROCESSOR_WEBHOOK_CLIENT_NAME)
     authorization = authorization_repository.create_pending(
         db,
         research_record_id=payload.merchant_reference.research_record_id,
         user_id=payload.merchant_reference.user_id,
-        amount_cents=payload.amount_cents,
+        amount_cents=record.price_cents,
         external_reference=payload.authorization_id,
         created_by_client_id=processor_client.id if processor_client else None,
     )

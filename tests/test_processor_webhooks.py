@@ -322,3 +322,45 @@ def test_approving_unknown_authorization_returns_400(client):
     response = _post(client, raw_body)
     assert response.status_code == 400
     assert "Unknown authorization_id" in response.json()["detail"]["error"]["message"]
+
+
+def test_authorization_created_with_amount_not_matching_record_price_is_refused(client):
+    """
+    Council rule 2, validation finding 2 (6 Dec 2026): the amount charged comes
+    from the record, never the caller. A signed authorization.created for 1 cent
+    on a record priced at 599 used to settle at 1 cent. Now it is refused with
+    400 and nothing is created, so it can never be approved or settled.
+    """
+    record, researcher = _seed_context(client)
+    assert record["price_cents"] != 1
+    processor_auth_id = f"auth_{uuid.uuid4().hex[:10]}"
+
+    created = _post(
+        client,
+        _envelope(
+            "authorization.created",
+            {
+                "authorization_id": processor_auth_id,
+                "merchant_reference": {"research_record_id": record["id"], "user_id": researcher["id"]},
+                "amount_cents": 1,
+                "card_last4": "4242",
+                "card_network": "visa",
+            },
+        ),
+    )
+    assert created.status_code == 400, created.text
+    assert "does not match the record price" in created.json()["detail"]["error"]["message"]
+
+    settled = _post(
+        client,
+        _envelope(
+            "settlement.completed",
+            {
+                "settlement_batch_id": f"batch_{uuid.uuid4().hex[:8]}",
+                "authorization_ids": [processor_auth_id],
+                "total_amount_cents": 1,
+            },
+        ),
+    )
+    assert settled.status_code == 400
+    assert "Unknown authorization_id" in settled.json()["detail"]["error"]["message"]

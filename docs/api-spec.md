@@ -235,7 +235,7 @@ Event envelope:
 ```
 
 `event_type` is one of:
-- **`authorization.created`** — `data: { authorization_id, merchant_reference: { research_record_id, user_id }, amount_cents, currency, card_last4, card_network }`. Creates a `pending` `Authorization`.
+- **`authorization.created`** — `data: { authorization_id, merchant_reference: { research_record_id, user_id }, amount_cents, currency, card_last4, card_network }`. Creates a `pending` `Authorization`. `amount_cents` must equal the record's `price_cents` (400 otherwise): the amount charged always comes from the record.
 - **`authorization.approved`** — `data: { authorization_id, hold_expires_at }`. `pending` → `authorized`.
 - **`authorization.declined`** — `data: { authorization_id, decline_reason }`. `pending` → `declined`.
 - **`settlement.completed`** — `data: { settlement_batch_id, authorization_ids: [...], total_amount_cents }`. Settles each listed authorization (must be `authorized`), posting the same 70/20/10 ledger split as `/purchase`.
