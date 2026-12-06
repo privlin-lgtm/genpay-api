@@ -25,7 +25,7 @@ along the way — is in [docs/incidents.md](docs/incidents.md),
 uvicorn app.main:app --reload
 
 # Tests
-pytest                              # healthy: 202 passed, 3 skipped (Postgres-only concurrency tests), ~9s
+pytest                              # healthy: 215 passed, 3 skipped (Postgres-only concurrency tests), ~9s
 
 # Lint / type-check / architecture contracts (all run in CI)
 ruff check app/ tests/ alembic/ mcp_server/   # healthy: "All checks passed!"
@@ -82,7 +82,11 @@ transaction per request. Repositories only call `flush()`, never `commit()`.
 Any exception anywhere during a request (including a deliberate
 `HTTPException`) rolls back everything written so far, so a purchase or
 ledger posting can never be left half-applied. Keep this pattern when adding
-new write paths: services/repositories flush, `get_db()` commits.
+new write paths: services/repositories flush, `get_db()` commits. Routes take
+the session as `db: DbSession` (`app/api/deps.py`), never a bare
+`Depends(get_db)`: FastAPI's default scope commits only after the response is
+sent, so a failed commit would still answer 200
+(`tests/test_commit_before_response.py` checks every route).
 
 To let one insert fail without losing the request's earlier writes, wrap it in
 `db.begin_nested()` (a SAVEPOINT), as both claims do. On SQLite that only works
@@ -136,7 +140,9 @@ duplicate instead of answering "ignored"):
 
 `POST /purchase` similarly requires an `Idempotency-Key` header, claimed
 before processing (same before-not-after pattern), so a retried request
-returns the original result instead of creating a duplicate purchase.
+returns the original result instead of creating a duplicate purchase. The key
+is scoped to `(client_id, key)` and bound to a SHA-256 of the request body, so
+reusing it for a different request is 422, not the first purchase.
 
 ### Auth
 
@@ -156,8 +162,10 @@ startup. It is read-only at the API: `require_api_key` returns 403 for any
 non-GET request (its entry in `CLIENT_WRITE_ALLOWLISTS` is empty). A fourth,
 `mcp-agent-writer` (`MCP_AGENT_WRITER_API_KEY`), exists only while
 `ENABLE_MCP_WRITES` is on (default off) and may write only to
-`MCP_WRITER_ALLOWED_ROUTES` (`POST /purchase`, the refund). A new restricted
-client is one entry in `CLIENT_WRITE_ALLOWLISTS`; see `auth_service.write_denial`.
+`MCP_WRITER_ALLOWED_ROUTES` (`POST /purchase`, the refund). Write access is
+deny-by-default: only `UNRESTRICTED_WRITE_CLIENTS` (`internal-admin`) may write
+anywhere, a client in `CLIENT_WRITE_ALLOWLISTS` only to its listed routes, and
+any other client is read-only; see `auth_service.write_denial`.
 
 ### Refunds
 
@@ -196,7 +204,8 @@ persistent DB to actually monitor).
 `uvicorn app.main:app` works with zero setup; it's a no-op against a DB
 already at the current schema and cannot express renames/backfills/constraint
 changes — real deployments should run `alembic upgrade head` as an explicit
-step instead. Startup also refuses to boot in `ENV=production` if any secret
+step instead. (So a local `genpay.db` made by an older `create_all` won't pick
+up a changed table: delete it, or `alembic stamp` its revision and upgrade.) Startup also refuses to boot in `ENV=production` if any secret
 (`SECRET_KEY`, `WEBHOOK_SIGNING_SECRET`, `INTERNAL_API_KEY`, `MCP_AGENT_API_KEY`,
 and `MCP_AGENT_WRITER_API_KEY` while writes are on) is still a `change-me` default.
 

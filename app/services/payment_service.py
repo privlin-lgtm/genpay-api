@@ -61,7 +61,6 @@ def purchase_record(
 def settle_authorization(
     db: Session,
     authorization_id: str,
-    settled_amount_cents: int | None = None,
     split_config: RevenueSplitConfig | None = None,
 ) -> PurchaseResult:
     """
@@ -86,7 +85,14 @@ def settle_authorization(
     if record is None:
         raise ValueError(f"Research record not found: {authorization.research_record_id}")
 
-    total_cents = settled_amount_cents if settled_amount_cents is not None else authorization.amount_cents
+    # Council rule 2: the charge is the record's price. Both paths store it on the
+    # authorization; this also stops one stored at another amount (e.g. by an event
+    # accepted before authorization.created checked it) from ever settling.
+    if authorization.amount_cents != record.price_cents:
+        raise ValueError(
+            f"Authorization amount {authorization.amount_cents} does not match the record price {record.price_cents}"
+        )
+    total_cents = authorization.amount_cents
 
     researcher_account = ledger_account_repository.get_by_owner_user(db, authorization.user_id)
     archive_account = ledger_account_repository.get_by_owner_archive(db, record.archive_id)

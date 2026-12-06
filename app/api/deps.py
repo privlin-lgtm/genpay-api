@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
@@ -5,15 +7,19 @@ from app.database.db import get_db
 from app.models.api_client import ApiClient
 from app.services import auth_service
 
-__all__ = ["get_db", "require_api_key"]
+__all__ = ["DbSession", "get_db", "require_api_key"]
+
+# The request's session. Every route takes it as `db: DbSession`, never a bare
+# Depends(get_db): scope="function" makes get_db commit *before* the response is
+# sent, so a failed commit is a 500, not a 200 receipt for unsaved work
+# (validation finding 1; tests/test_commit_before_response.py checks every route).
+DbSession = Annotated[Session, Depends(get_db, scope="function")]
 
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
-def require_api_key(
-    request: Request, x_api_key: str | None = Header(default=None), db: Session = Depends(get_db)
-) -> ApiClient:
+def require_api_key(request: Request, db: DbSession, x_api_key: str | None = Header(default=None)) -> ApiClient:
     """
     Gates internal/financial routes (accounts, ledger, purchases, and every
     write endpoint) behind a per-caller API key, looked up by its hash rather

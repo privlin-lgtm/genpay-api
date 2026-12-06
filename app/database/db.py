@@ -61,6 +61,9 @@ def get_db() -> Generator[Session, None, None]:
     including an HTTPException raised deliberately by a route — rolls back
     everything written so far, so a partially-applied purchase or ledger posting
     can never be left committed to disk.
+
+    Routes take it as app.api.deps.DbSession (scope="function"), so this commit
+    runs before the response is sent; see the comment there.
     """
     db = SessionLocal()
     try:

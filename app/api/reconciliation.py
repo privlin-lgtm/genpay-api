@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_api_key
+from app.api.deps import DbSession, require_api_key
 from app.schemas.reconciliation import ReconciliationReport
 from app.services.reconciliation_service import reconcile_all
 
@@ -9,7 +8,7 @@ router = APIRouter(prefix="/reconciliation", tags=["reconciliation"], dependenci
 
 
 @router.get("", response_model=ReconciliationReport)
-def get_reconciliation_report(db: Session = Depends(get_db)) -> ReconciliationReport:
+def get_reconciliation_report(db: DbSession) -> ReconciliationReport:
     """
     Confirms every ledger account's stored balance still matches the sum of its
     posted transactions. Intended for both manual/on-demand checks and a

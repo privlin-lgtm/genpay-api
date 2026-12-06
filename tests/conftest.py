@@ -1,5 +1,11 @@
 import os
 
+# Before anything imports app: the app's own engine (and the lifespan's
+# create_all + seed, which TestClient runs) must never reach the developer's
+# configured DATABASE_URL (validation finding 5; tests/test_test_isolation.py).
+# Requests use the per-test engine below through the get_db override.
+os.environ["DATABASE_URL"] = "sqlite://"
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker

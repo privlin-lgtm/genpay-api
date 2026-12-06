@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.constants import CLIENT_WRITE_ALLOWLISTS, MCP_AGENT_WRITER_CLIENT_NAME
+from app.constants import CLIENT_WRITE_ALLOWLISTS, MCP_AGENT_WRITER_CLIENT_NAME, UNRESTRICTED_WRITE_CLIENTS
 from app.models.api_client import ApiClient
 from app.repositories import api_client_repository
 
@@ -24,9 +24,10 @@ def write_denial(client: ApiClient, method: str, route_path: str | None) -> str 
     request time, so turning the flag off stops it at once; deactivating its row
     at the next startup (seed_data) is the second layer.
     """
-    allowed = CLIENT_WRITE_ALLOWLISTS.get(client.name)
-    if allowed is None:
+    if client.name in UNRESTRICTED_WRITE_CLIENTS:
         return None
+    # Deny by default: a client with no allowlist entry gets the empty set (read-only).
+    allowed = CLIENT_WRITE_ALLOWLISTS.get(client.name, frozenset())
     if client.name == MCP_AGENT_WRITER_CLIENT_NAME and not settings.enable_mcp_writes:
         return "MCP writes are disabled on this API (ENABLE_MCP_WRITES is off)"
     if (method, route_path) in allowed:

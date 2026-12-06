@@ -126,9 +126,14 @@ nothing is written. The MCP `confirm_purchase` tool always sends the price it qu
 Requires an `Idempotency-Key` header (any client-generated unique string). Retrying
 with the same key returns the original response instead of creating a second
 purchase — needed because a client can never be sure whether a request that timed
-out actually landed. A second request with the same key that's still being
-processed (or was already claimed) gets `409`. Reusing a key after a request that
+out actually landed. Under one key: the same body while the first request is
+still running gets `409`; the same body after it finished gets the stored result;
+a different body gets `422`. Reusing a key after a request that
 *failed* (e.g. unknown record) is fine — the key isn't burned by a failed attempt.
+A key belongs to the client that sent it (another client's identical key is a
+separate key) and to the request it was first used for: the same key with a
+different body (another record, user or `expected_price_cents`) is `422`, never
+the earlier purchase.
 
 Authorizes and immediately settles the purchase at the record's `price_cents`,
 splitting revenue 70/20/10 (archive/transcriptionist/platform — the
@@ -235,7 +240,7 @@ Event envelope:
 ```
 
 `event_type` is one of:
-- **`authorization.created`** — `data: { authorization_id, merchant_reference: { research_record_id, user_id }, amount_cents, currency, card_last4, card_network }`. Creates a `pending` `Authorization`.
+- **`authorization.created`** — `data: { authorization_id, merchant_reference: { research_record_id, user_id }, amount_cents, currency, card_last4, card_network }`. Creates a `pending` `Authorization`. `amount_cents` must equal the record's `price_cents` (400 otherwise): the amount charged always comes from the record.
 - **`authorization.approved`** — `data: { authorization_id, hold_expires_at }`. `pending` → `authorized`.
 - **`authorization.declined`** — `data: { authorization_id, decline_reason }`. `pending` → `declined`.
 - **`settlement.completed`** — `data: { settlement_batch_id, authorization_ids: [...], total_amount_cents }`. Settles each listed authorization (must be `authorized`), posting the same 70/20/10 ledger split as `/purchase`.

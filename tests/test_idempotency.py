@@ -127,15 +127,115 @@ def test_replay_only_never_starts_a_purchase(client):
 
 
 def test_replay_only_on_an_in_flight_key_is_409(client):
-    from app.services import idempotency_service
-    from tests.helpers import db_session
+    from app.constants import INTERNAL_ADMIN_CLIENT_NAME
+    from app.repositories import idempotency_key_repository
+    from app.schemas.purchase import PurchaseRequest
+    from app.services.idempotency_service import fingerprint
+    from tests.helpers import client_id, db_session
 
+    body = _purchase_body(client)
+    admin_id = client_id(INTERNAL_ADMIN_CLIENT_NAME)
     with db_session() as db:
-        assert idempotency_service.try_claim(db, "in-flight")
+        assert idempotency_key_repository.try_claim(db, admin_id, "in-flight", fingerprint(PurchaseRequest(**body)))
         db.commit()
     response = client.post(
         "/purchase",
-        json=_purchase_body(client),
+        json=body,
         headers={"Idempotency-Key": "in-flight", "Idempotency-Replay-Only": "true"},
     )
     assert response.status_code == 409
+
+
+# --- validation finding 3 (6 Dec 2026): a key belongs to one caller and one request ---
+
+
+def _second_record(client) -> dict:
+    archive = client.get("/archives").json()[0]
+    return client.post(
+        "/records",
+        json={"archive_id": archive["id"], "record_reference": "REC-OTHER", "title": "Other", "price_cents": 700},
+    ).json()
+
+
+def test_reusing_a_key_for_a_different_purchase_is_422_not_the_first_purchase(client):
+    first, record = _purchase(client, idempotency_key="reused-key")
+    assert first.status_code == 200
+    other = _second_record(client)
+
+    second, _ = _purchase(client, idempotency_key="reused-key", research_record_id=other["id"])
+
+    assert second.status_code == 422, f"got {second.status_code}: {second.text}"
+    assert "different request" in second.json()["detail"]
+    assert len(client.get("/ledger").json()) == 4  # still only the first purchase
+
+
+def test_changing_only_expected_price_under_the_same_key_is_also_a_different_request(client):
+    first, record = _purchase(client, idempotency_key="price-key")
+    assert first.status_code == 200
+    second, _ = _purchase(client, idempotency_key="price-key", expected_price_cents=record["price_cents"] + 1)
+    assert second.status_code == 422
+
+
+def test_a_key_is_scoped_to_its_caller(client, monkeypatch):
+    """Another client using the same key neither sees the first client's purchase nor is blocked by it."""
+    from tests.helpers import WRITER, enable_writes
+
+    enable_writes(monkeypatch)
+    first, _ = _purchase(client, idempotency_key="shared-key")
+    assert first.status_code == 200
+
+    other = client.post(
+        "/purchase",
+        json=_purchase_body(client),
+        headers={**WRITER, "Idempotency-Key": "shared-key"},
+    )
+
+    assert other.status_code == 200, other.text
+    assert other.json()["authorization_id"] != first.json()["authorization_id"]
+    assert len(client.get("/ledger").json()) == 8  # two real purchases
+
+
+def test_a_lost_claim_whose_winner_rolled_back_retries_instead_of_409(client, monkeypatch):
+    """If the request that beat us to the key rolled back, the key is free: claim it, don't answer 409."""
+    from app.repositories import idempotency_key_repository
+
+    real_claim = idempotency_key_repository.try_claim
+    calls = []
+
+    def lose_first(*args, **kwargs):
+        calls.append(1)
+        return False if len(calls) == 1 else real_claim(*args, **kwargs)
+
+    monkeypatch.setattr(idempotency_key_repository, "try_claim", lose_first)
+    response = client.post("/purchase", json=_purchase_body(client), headers={"Idempotency-Key": "winner-rolled-back"})
+
+    assert response.status_code == 200, response.text
+    assert len(calls) == 2
+
+
+def test_a_key_stored_before_request_fingerprints_still_replays(client):
+    """
+    Rows carried over by migration d4e9a7c1f2b8 have no fingerprint (request_hash
+    'legacy'). A retry of that purchase must still get its stored result, not a
+    second charge, so a legacy row replays for its client whatever the body.
+    """
+    from app.constants import INTERNAL_ADMIN_CLIENT_NAME
+    from app.models.idempotency_key import IdempotencyKey
+    from app.services.idempotency_service import LEGACY_REQUEST_HASH
+    from tests.helpers import client_id, db_session
+
+    first = client.post("/purchase", json=_purchase_body(client), headers={"Idempotency-Key": "fresh"})
+    admin_id = client_id(INTERNAL_ADMIN_CLIENT_NAME)
+    with db_session() as db:
+        db.add(
+            IdempotencyKey(
+                client_id=admin_id, key="from-before", request_hash=LEGACY_REQUEST_HASH, response_body=first.text
+            )
+        )
+        db.commit()
+
+    replay = client.post("/purchase", json=_purchase_body(client), headers={"Idempotency-Key": "from-before"})
+
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+    assert len(client.get("/ledger").json()) == 4  # no second purchase
