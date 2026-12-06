@@ -14,7 +14,7 @@ router = APIRouter(prefix="/records", tags=["records"])
 def list_records(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ) -> list[ResearchRecord]:
     return record_service.list_records(db, limit=limit, offset=offset)
 
@@ -22,12 +22,12 @@ def list_records(
 @router.post(
     "", response_model=ResearchRecordRead, status_code=201, dependencies=[Depends(require_api_key)]
 )
-def create_record(data: ResearchRecordCreate, db: Session = Depends(get_db)) -> ResearchRecord:
+def create_record(data: ResearchRecordCreate, db: Session = Depends(get_db, scope="function")) -> ResearchRecord:
     return record_service.create_record(db, data)
 
 
 @router.get("/{record_id}", response_model=ResearchRecordRead)
-def get_record(record_id: str, db: Session = Depends(get_db)) -> ResearchRecord:
+def get_record(record_id: str, db: Session = Depends(get_db, scope="function")) -> ResearchRecord:
     record = record_service.get_record(db, record_id)
     if not record:
         raise HTTPException(status_code=404, detail="Record not found")
@@ -37,7 +37,7 @@ def get_record(record_id: str, db: Session = Depends(get_db)) -> ResearchRecord:
 @router.get(
     "/{record_id}/quote", response_model=PurchaseQuote, dependencies=[Depends(require_api_key)]
 )
-def quote_record(record_id: str, db: Session = Depends(get_db)) -> PurchaseQuote:
+def quote_record(record_id: str, db: Session = Depends(get_db, scope="function")) -> PurchaseQuote:
     """
     The record's price and the revenue split a purchase of it would post right
     now, computed by the same code settlement uses. Writes nothing. The MCP

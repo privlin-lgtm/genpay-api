@@ -12,7 +12,7 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def require_api_key(
-    request: Request, x_api_key: str | None = Header(default=None), db: Session = Depends(get_db)
+    request: Request, x_api_key: str | None = Header(default=None), db: Session = Depends(get_db, scope="function")
 ) -> ApiClient:
     """
     Gates internal/financial routes (accounts, ledger, purchases, and every

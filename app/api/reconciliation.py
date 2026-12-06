@@ -9,7 +9,7 @@ router = APIRouter(prefix="/reconciliation", tags=["reconciliation"], dependenci
 
 
 @router.get("", response_model=ReconciliationReport)
-def get_reconciliation_report(db: Session = Depends(get_db)) -> ReconciliationReport:
+def get_reconciliation_report(db: Session = Depends(get_db, scope="function")) -> ReconciliationReport:
     """
     Confirms every ledger account's stored balance still matches the sum of its
     posted transactions. Intended for both manual/on-demand checks and a

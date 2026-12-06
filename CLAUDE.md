@@ -82,7 +82,10 @@ transaction per request. Repositories only call `flush()`, never `commit()`.
 Any exception anywhere during a request (including a deliberate
 `HTTPException`) rolls back everything written so far, so a purchase or
 ledger posting can never be left half-applied. Keep this pattern when adding
-new write paths: services/repositories flush, `get_db()` commits.
+new write paths: services/repositories flush, `get_db()` commits. Declare it
+as `Depends(get_db, scope="function")` on every route: FastAPI's default scope
+commits only after the response is sent, so a failed commit would still answer
+200 (`tests/test_commit_before_response.py` checks every route).
 
 To let one insert fail without losing the request's earlier writes, wrap it in
 `db.begin_nested()` (a SAVEPOINT), as both claims do. On SQLite that only works

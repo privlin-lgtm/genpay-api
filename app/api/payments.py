@@ -19,7 +19,7 @@ def purchase(
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
     replay_only: bool = Header(default=False, alias="Idempotency-Replay-Only"),
     client: ApiClient = Depends(require_api_key),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ) -> PurchaseResult:
     """
     Idempotency-Key is required: without it, a client retry after a timed-out
@@ -70,7 +70,7 @@ def purchase(
 
 
 @router.get("/purchases/{authorization_id}", response_model=PurchaseDetail)
-def get_purchase(authorization_id: str, db: Session = Depends(get_db)) -> Authorization:
+def get_purchase(authorization_id: str, db: Session = Depends(get_db, scope="function")) -> Authorization:
     authorization = get_authorization(db, authorization_id)
     if not authorization:
         raise HTTPException(status_code=404, detail="Purchase not found")
@@ -86,7 +86,7 @@ def refund_purchase(
     authorization_id: str,
     data: RefundRequest | None = None,
     client: ApiClient = Depends(require_api_key),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ) -> RefundResult:
     """
     No Idempotency-Key here, unlike POST /purchase: a refund's own state machine

@@ -14,6 +14,6 @@ def view_ledger(
     account_id: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ) -> list[Transaction]:
     return ledger_service.list_transactions(db, ledger_account_id=account_id, limit=limit, offset=offset)

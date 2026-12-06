@@ -21,7 +21,7 @@ require_valid_signature = verify_webhook_signature(settings.webhook_signing_secr
 
 @router.post("/card-auth", response_model=PurchaseResult)
 def card_authorization(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     raw_body: bytes = Depends(require_valid_signature),
 ) -> PurchaseResult:
     """
@@ -67,7 +67,7 @@ def card_authorization(
 
 @router.post("/processor-events")
 def processor_events(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
     raw_body: bytes = Depends(require_valid_signature),
 ) -> dict:
     """
