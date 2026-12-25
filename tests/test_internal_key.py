@@ -46,6 +46,7 @@ def test_rotating_the_internal_key_retires_the_old_one(client, monkeypatch):
 
 
 def test_restart_does_not_reactivate_a_deactivated_internal_admin(client, monkeypatch):
+    default = settings.internal_api_key
     with db_session() as db:
         admin = api_client_repository.get_by_name(db, INTERNAL_ADMIN_CLIENT_NAME)
         api_client_repository.set_active(db, admin, False)
@@ -55,6 +56,10 @@ def test_restart_does_not_reactivate_a_deactivated_internal_admin(client, monkey
     reseed()
 
     assert status(client, "rotated-internal-key") == 401
+    # Nor may it quietly get the public key, to go live when it's reactivated.
+    monkeypatch.setattr(settings, "internal_api_key", default)
+    with pytest.raises(RuntimeError, match="public default"):
+        reseed()
 
 
 def test_restart_leaves_the_processor_webhook_key_alone(client):
@@ -118,12 +123,13 @@ def test_startup_refuses_to_replace_a_real_key_with_the_public_default(client, m
 
 
 @pytest.mark.parametrize("name", ["internal_api_key", "mcp_agent_api_key"])
-def test_startup_refuses_a_blank_key(monkeypatch, name):
+@pytest.mark.parametrize("key", ["", " ", "real-key\n"])
+def test_startup_refuses_a_key_no_header_can_match(monkeypatch, name, key):
     from app import main
 
-    monkeypatch.setattr(settings, name, " ")
+    monkeypatch.setattr(settings, name, key)
     with pytest.raises(RuntimeError, match=name.upper()):
-        main._check_api_keys_are_not_blank()
+        main._check_api_keys_are_usable()
 
 
 def test_database_upgraded_from_before_api_clients_gets_its_clients(tmp_path, monkeypatch):

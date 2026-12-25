@@ -17,8 +17,9 @@ secret — a missing key, a wrong key, and a disabled client's key all return `4
 identically. The seeded dev client's key is `change-me` (`INTERNAL_API_KEY`), which
 every example in this doc uses. Changing `INTERNAL_API_KEY` takes effect on the next
 startup: the new key works and the old one gets `401`, with no overlap. Startup fails,
-changing no key, if another client already uses the new one, if it is blank, or if it
-would replace a real key with a public default. Mutating financial routes stamp the resolved
+changing no key, if the new key is another client's, is blank, has whitespace around it,
+or is a public default replacing a real key. Stop instances still on the old setting
+first: one that restarts puts the old key back. Mutating financial routes stamp the resolved
 client's id onto what they create (`Authorization.created_by_client_id`) — a
 webhook-originated purchase is attributed to a distinct seeded system client,
 `processor-webhook`, since webhooks authenticate via signature instead; a refund

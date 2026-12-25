@@ -135,9 +135,9 @@ def _sync_clients(db: Session) -> None:
 def _refuse_public_default_over_a_real_key(changed: dict[str, ApiClient]) -> None:
     """
     One start with a key left unset, in any environment, would otherwise open a
-    shared database to anyone who has read this repo. Inactive clients don't
-    count: nothing authenticates as them, and turning MCP writes back on in
-    development gives a retired writer its default key again.
+    shared database to anyone who has read this repo. A retired writer is the
+    exception: turning MCP writes back on in development gives it its default
+    key again.
     """
     keys = settings.api_keys_in_use()
     public_hashes = {hash_key(default) for default in PUBLIC_DEFAULT_SECRETS}
@@ -145,7 +145,7 @@ def _refuse_public_default_over_a_real_key(changed: dict[str, ApiClient]) -> Non
         keys[name][0].upper()
         for name, client in changed.items()
         if keys[name][1] in PUBLIC_DEFAULT_SECRETS
-        and client.is_active
+        and (client.is_active or name != MCP_AGENT_WRITER_CLIENT_NAME)
         and client.api_key_hash not in public_hashes
         and not client.api_key_hash.startswith(UNSET_KEY_HASH_PREFIX)
     ]

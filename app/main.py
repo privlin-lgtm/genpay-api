@@ -47,11 +47,19 @@ def _check_api_keys_are_distinct() -> None:
         raise RuntimeError("MCP_AGENT_WRITER_API_KEY must differ from INTERNAL_API_KEY and MCP_AGENT_API_KEY.")
 
 
-def _check_api_keys_are_not_blank() -> None:
-    """A blank key (an unresolved secret reference, say) would let an empty X-API-Key header in."""
-    blank = [setting.upper() for setting, key in settings.api_keys_in_use().values() if not key.strip()]
-    if blank:
-        raise RuntimeError(f"Refusing to start with blank API key(s): {', '.join(blank)}.")
+def _check_api_keys_are_usable() -> None:
+    """
+    A blank key (an unresolved secret reference, say) would let an empty
+    X-API-Key header in. One with a space or newline around it could never match,
+    because HTTP servers strip header values, and would lock every caller out.
+    """
+    unusable = [
+        setting.upper() for setting, key in settings.api_keys_in_use().values() if not key or key != key.strip()
+    ]
+    if unusable:
+        raise RuntimeError(
+            f"Refusing to start: {', '.join(unusable)} is blank or has whitespace around it."
+        )
 
 
 def _check_secrets_are_not_defaults() -> None:
@@ -73,7 +81,7 @@ def _check_secrets_are_not_defaults() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     _check_secrets_are_not_defaults()
-    _check_api_keys_are_not_blank()
+    _check_api_keys_are_usable()
     _check_api_keys_are_distinct()
     # create_all is a dev convenience so `uvicorn app.main:app` works with zero
     # setup — it's a no-op against a DB already at the current schema. Real
