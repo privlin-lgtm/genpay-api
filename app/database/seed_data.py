@@ -1,21 +1,25 @@
+import logging
 import uuid
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import settings
+from app.config import PUBLIC_DEFAULT_SECRETS, settings
 from app.constants import (
-    INTERNAL_ADMIN_CLIENT_NAME,
-    MCP_AGENT_CLIENT_NAME,
     MCP_AGENT_WRITER_CLIENT_NAME,
     PROCESSOR_WEBHOOK_CLIENT_NAME,
+    UNSET_KEY_HASH_PREFIX,
 )
+from app.models.api_client import ApiClient
 from app.models.user import UserRole
 from app.repositories import api_client_repository, ledger_account_repository
+from app.repositories.api_client_repository import hash_key
 from app.schemas.historical_archive import HistoricalArchiveCreate
 from app.schemas.research_record import ResearchRecordCreate
 from app.schemas.user import UserCreate
 from app.services import archive_service, record_service, user_service
+
+logger = logging.getLogger("genpay.seed")
 
 
 def seed(db: Session) -> None:
@@ -33,11 +37,7 @@ def seed(db: Session) -> None:
     just treats the resulting unique-constraint violation (on User.email) as
     "someone else already seeded it" and moves on.
     """
-    _ensure_mcp_agent(db)
-    _ensure_mcp_writer(db)
-    _ensure_processor_webhook(db)
-    # After the MCP clients, so INTERNAL_API_KEY may be set to a key one of them just gave up.
-    _ensure_internal_admin(db)
+    _sync_clients(db)
 
     if ledger_account_repository.get_platform_account(db) is not None:
         return
@@ -76,91 +76,96 @@ def seed(db: Session) -> None:
         db.rollback()
 
 
-def _ensure_internal_admin(db: Session) -> None:
+def _sync_clients(db: Session) -> None:
     """
-    internal-admin's key follows INTERNAL_API_KEY on every startup, whatever
-    else the database holds: changing the setting retires the old key at once
-    (no grace period), and a database upgraded from before api_clients existed
-    gets the client. The dev default is "change-me", the X-API-Key in every doc
-    and curl example.
+    Bring the system ApiClients in line with settings, on every startup and
+    whatever else the database holds. So a database upgraded from before
+    api_clients existed gets them, and changing INTERNAL_API_KEY or an MCP key
+    retires the old key (no grace period). An operator's deactivation of
+    internal-admin or mcp-agent sticks.
 
-    Unlike the other clients, a key that could not be stored fails startup:
-    carrying on would leave the old key valid while the new setting looks applied.
+    All in one transaction, so a failed startup changes no key. A concurrent
+    cold start that got there first is fine; any other key that couldn't be
+    stored fails startup, because carrying on would leave the old one valid
+    while the new setting looks applied.
     """
-    _ensure_client(db, INTERNAL_ADMIN_CLIENT_NAME, settings.internal_api_key, active=None)
-    client = api_client_repository.get_by_name(db, INTERNAL_ADMIN_CLIENT_NAME)
-    if client is None or client.api_key_hash != api_client_repository.hash_key(settings.internal_api_key):
-        raise RuntimeError(
-            "INTERNAL_API_KEY could not be applied: another API client already uses that key. "
-            "Set INTERNAL_API_KEY to a new value."
-        )
-
-
-def _ensure_processor_webhook(db: Session) -> None:
-    """
-    A system actor to attribute webhook-originated authorizations to. Never
-    authenticated via require_api_key (webhooks use their own HMAC signature
-    instead), so its key is a random value nobody is given, set once.
-    """
-    if api_client_repository.get_by_name(db, PROCESSOR_WEBHOOK_CLIENT_NAME) is None:
-        _ensure_client(db, PROCESSOR_WEBHOOK_CLIENT_NAME, str(uuid.uuid4()), active=None)
-
-
-def _ensure_mcp_agent(db: Session) -> None:
-    """
-    The mcp-agent client is checked on its own, before the "already seeded"
-    early return above, so a dev database seeded before the MCP server existed
-    still gets it on the next startup. Its stored key also follows
-    MCP_AGENT_API_KEY: rotating the setting retires the old key (including the
-    public dev default) on the next startup instead of leaving it valid.
-    """
-    _ensure_client(db, MCP_AGENT_CLIENT_NAME, settings.mcp_agent_api_key, active=None)
-
-
-def _ensure_mcp_writer(db: Session) -> None:
-    """
-    mcp-agent-writer exists only while ENABLE_MCP_WRITES is on: created (or
-    reactivated, key synced to MCP_AGENT_WRITER_API_KEY) when on, never created
-    and deactivated if left over when off. require_api_key also checks the flag
-    at request time, so this is the second layer, not the only one.
-    """
-    if settings.enable_mcp_writes:
-        _ensure_client(db, MCP_AGENT_WRITER_CLIENT_NAME, settings.mcp_agent_writer_api_key, active=True)
-        return
-    existing = api_client_repository.get_by_name(db, MCP_AGENT_WRITER_CLIENT_NAME)
-    if existing is not None and existing.is_active:
-        # Replace the key with a random one nobody holds as well as deactivating:
-        # the old hash would otherwise stay in the unique index and could block
-        # a later rotation of another client's key to that value.
-        _ensure_client(db, MCP_AGENT_WRITER_CLIENT_NAME, f"retired-{uuid.uuid4()}", active=False)
-
-
-def _ensure_client(db: Session, name: str, raw_key: str | None, active: bool | None) -> None:
-    """
-    Bring one system client in line with settings. A missing client is created
-    with raw_key, unless active is False. An existing one gets its key hash
-    synced to raw_key (None leaves the key alone) and is_active set to `active`
-    (None leaves it alone, so an operator's deactivation of mcp-agent sticks).
-    Same race handling as seed(): a concurrent cold start that got there first
-    is fine.
-    """
-    existing = api_client_repository.get_by_name(db, name)
+    keys = settings.api_keys_in_use()
+    clients = {name: api_client_repository.get_by_name(db, name) for name in keys}
+    # The outgoing keys, by client name.
+    changed = {
+        name: client
+        for name, client in clients.items()
+        if client is not None and client.api_key_hash != hash_key(keys[name][1])
+    }
+    _refuse_public_default_over_a_real_key(changed)
     try:
-        if existing is None:
-            if active is False or raw_key is None:
-                return
-            api_client_repository.create(db, name, raw_key)
-        else:
-            rekey = raw_key is not None and existing.api_key_hash != api_client_repository.hash_key(raw_key)
-            reactivate = active is not None and existing.is_active != active
-            if not rekey and not reactivate:
-                return
-            if rekey:
-                assert raw_key is not None
-                api_client_repository.set_key(db, existing, raw_key)
-            if reactivate:
-                assert active is not None
-                api_client_repository.set_active(db, existing, active)
+        # Give up every outgoing key first: hashes are unique, and one client's
+        # new key may be another's old one.
+        for client in changed.values():
+            api_client_repository.set_key(db, client, str(uuid.uuid4()))
+        _sync_writer_active(db)
+        for name, (_, key) in keys.items():
+            if name in changed:
+                api_client_repository.set_key(db, changed[name], key)
+            elif clients[name] is None:
+                api_client_repository.create(db, name, key)
+        # A system actor to attribute webhook-originated authorizations to.
+        # Never authenticated via require_api_key (webhooks use their own HMAC
+        # signature instead), so its key is a random value nobody is given.
+        if api_client_repository.get_by_name(db, PROCESSOR_WEBHOOK_CLIENT_NAME) is None:
+            api_client_repository.create(db, PROCESSOR_WEBHOOK_CLIENT_NAME, str(uuid.uuid4()))
         db.commit()
     except IntegrityError:
         db.rollback()
+        not_applied = []
+        for name, (setting, key) in keys.items():
+            stored = api_client_repository.get_by_name(db, name)
+            if stored is None or stored.api_key_hash != hash_key(key):
+                not_applied.append(setting.upper())
+        if not_applied:
+            raise RuntimeError(
+                f"Could not apply {', '.join(not_applied)}: another API client already uses one of "
+                "these keys. Set a new value."
+            ) from None
+        return
+    for name in changed:
+        logger.warning("API key of client %s changed to match settings; its old key no longer works", name)
+
+
+def _refuse_public_default_over_a_real_key(changed: dict[str, ApiClient]) -> None:
+    """
+    One start with a key left unset, in any environment, would otherwise open a
+    shared database to anyone who has read this repo. Inactive clients don't
+    count: nothing authenticates as them, and turning MCP writes back on in
+    development gives a retired writer its default key again.
+    """
+    keys = settings.api_keys_in_use()
+    public_hashes = {hash_key(default) for default in PUBLIC_DEFAULT_SECRETS}
+    refused = [
+        keys[name][0].upper()
+        for name, client in changed.items()
+        if keys[name][1] in PUBLIC_DEFAULT_SECRETS
+        and client.is_active
+        and client.api_key_hash not in public_hashes
+        and not client.api_key_hash.startswith(UNSET_KEY_HASH_PREFIX)
+    ]
+    if refused:
+        raise RuntimeError(
+            f"Refusing to replace this database's {', '.join(refused)} with a public default. "
+            "Set the key in use, or a new one."
+        )
+
+
+def _sync_writer_active(db: Session) -> None:
+    """
+    mcp-agent-writer is active only while ENABLE_MCP_WRITES is on. require_api_key
+    also checks the flag at request time, so this is the second layer, not the
+    only one. Turning it off also replaces its key: the old hash would otherwise
+    stay in the unique index and block giving that key to another client.
+    """
+    writer = api_client_repository.get_by_name(db, MCP_AGENT_WRITER_CLIENT_NAME)
+    if writer is None or writer.is_active == settings.enable_mcp_writes:
+        return
+    if not settings.enable_mcp_writes:
+        api_client_repository.set_key(db, writer, str(uuid.uuid4()))
+    api_client_repository.set_active(db, writer, settings.enable_mcp_writes)

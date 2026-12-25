@@ -16,8 +16,9 @@ webhook endpoints (which use their own mechanisms — see below) requires an
 secret — a missing key, a wrong key, and a disabled client's key all return `401`
 identically. The seeded dev client's key is `change-me` (`INTERNAL_API_KEY`), which
 every example in this doc uses. Changing `INTERNAL_API_KEY` takes effect on the next
-startup: the new key works and the old one gets `401`, with no overlap. Startup fails if
-another client already uses the new key. Mutating financial routes stamp the resolved
+startup: the new key works and the old one gets `401`, with no overlap. Startup fails,
+changing no key, if another client already uses the new one, if it is blank, or if it
+would replace a real key with a public default. Mutating financial routes stamp the resolved
 client's id onto what they create (`Authorization.created_by_client_id`) — a
 webhook-originated purchase is attributed to a distinct seeded system client,
 `processor-webhook`, since webhooks authenticate via signature instead; a refund

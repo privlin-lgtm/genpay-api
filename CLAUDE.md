@@ -25,7 +25,7 @@ along the way — is in [docs/incidents.md](docs/incidents.md),
 uvicorn app.main:app --reload
 
 # Tests
-pytest                              # healthy: 221 passed, 3 skipped (Postgres-only concurrency tests), ~9s
+pytest                              # healthy: 226 passed, 3 skipped (Postgres-only concurrency tests), ~9s
 
 # Lint / type-check / architecture contracts (all run in CI)
 ruff check app/ tests/ alembic/ mcp_server/   # healthy: "All checks passed!"
