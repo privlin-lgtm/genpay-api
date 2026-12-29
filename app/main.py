@@ -69,13 +69,14 @@ def _check_secrets_are_not_defaults() -> None:
     signature or API key check is worthless if the secret it's checked against
     is "change-me" (or another change-me-* default) for everyone who ever cloned this project.
     A blank one is no better: anyone can sign a webhook with an empty key.
+    Only development is exempt, so a misspelled ENV is checked, not skipped.
     """
-    if settings.env == "production":
+    if settings.env.strip().lower() != "development":
         unsafe = [name for name, value in _default_secrets().items() if value.strip() in PUBLIC_DEFAULT_SECRETS | {""}]
         if unsafe:
             raise RuntimeError(
-                f"Refusing to start in production with blank or default secret(s): {', '.join(unsafe)}. "
-                "Set them via environment variables."
+                f"Refusing to start with ENV={settings.env!r} and blank or default secret(s): {', '.join(unsafe)}. "
+                "Set them via environment variables, or set ENV=development for local work."
             )
 
 

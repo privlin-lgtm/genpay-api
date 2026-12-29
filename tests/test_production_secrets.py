@@ -46,8 +46,19 @@ def test_production_refuses_a_public_default_with_whitespace_around_it(productio
         main._check_secrets_are_not_defaults()
 
 
-def test_development_still_starts_with_a_blank_secret(monkeypatch):
-    monkeypatch.setattr(settings, "env", "development")
+@pytest.mark.parametrize("env", ["development", "Development"])
+def test_development_still_starts_with_a_blank_secret(monkeypatch, env):
+    monkeypatch.setattr(settings, "env", env)
     monkeypatch.setattr(settings, "webhook_signing_secret", "")
 
     main._check_secrets_are_not_defaults()
+
+
+@pytest.mark.parametrize("env", ["Production", " production\n", "prod", "staging", ""])
+def test_any_environment_but_development_refuses_unsafe_secrets(production, monkeypatch, env):
+    """The check used to run only for exactly "production", so ENV=prod skipped it silently."""
+    monkeypatch.setattr(settings, "env", env)
+    monkeypatch.setattr(settings, "webhook_signing_secret", "")
+
+    with pytest.raises(RuntimeError, match="webhook_signing_secret"):
+        main._check_secrets_are_not_defaults()
