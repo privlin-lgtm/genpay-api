@@ -13,11 +13,14 @@ Existing rows are kept, so a purchase retried across this migration is
 replayed, not charged twice. Each is given to the client its stored result
 names (created_by_client_id, else internal-admin) with request_hash 'legacy',
 which replays for that client whatever the body (as every key did before).
+A database from before api_clients has no internal-admin yet, so it is created
+here without a usable key (startup sets it) if there are rows to carry.
 A row whose client can't be found is dropped; committed rows always have a
 result, since the claim and the result commit together.
 """
 
 import json
+import uuid
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -31,6 +34,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 LEGACY_REQUEST_HASH = "legacy"  # app.services.idempotency_service.LEGACY_REQUEST_HASH
+UNSET_KEY_HASH_PREFIX = "unset-"  # app.constants.UNSET_KEY_HASH_PREFIX
 
 
 def _create_scoped_table() -> None:
@@ -61,6 +65,15 @@ def upgrade() -> None:
     old_rows = bind.execute(sa.text("SELECT key, response_body, created_at FROM idempotency_keys")).all()
     client_ids = {row[0] for row in bind.execute(sa.text("SELECT id FROM api_clients"))}
     admin_id = bind.execute(sa.text("SELECT id FROM api_clients WHERE name = 'internal-admin'")).scalar()
+
+    if admin_id is None and old_rows:
+        admin_id = str(uuid.uuid4())
+        clients = sa.table(
+            "api_clients", sa.column("id"), sa.column("name"), sa.column("api_key_hash"), sa.column("is_active", sa.Boolean)
+        )
+        unset = f"{UNSET_KEY_HASH_PREFIX}{admin_id}"
+        op.bulk_insert(clients, [{"id": admin_id, "name": "internal-admin", "api_key_hash": unset, "is_active": True}])
+        client_ids.add(admin_id)
 
     op.drop_table("idempotency_keys")
     _create_scoped_table()

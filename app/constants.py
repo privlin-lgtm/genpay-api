@@ -4,6 +4,9 @@ authorization to the "processor-webhook" system actor)."""
 
 INTERNAL_ADMIN_CLIENT_NAME = "internal-admin"
 PROCESSOR_WEBHOOK_CLIENT_NAME = "processor-webhook"
+# api_key_hash of a client created by migration d4e9a7c1f2b8, which has no key
+# yet: not a SHA-256, so nothing authenticates as it. Startup sets the real key.
+UNSET_KEY_HASH_PREFIX = "unset-"
 # The read-only MCP server (mcp_server/) calls the API with this client's key,
 # so anything it does is attributed to it and never to internal-admin.
 MCP_AGENT_CLIENT_NAME = "mcp-agent"

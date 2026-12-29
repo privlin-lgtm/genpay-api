@@ -1,5 +1,7 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.constants import INTERNAL_ADMIN_CLIENT_NAME, MCP_AGENT_CLIENT_NAME, MCP_AGENT_WRITER_CLIENT_NAME
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env")
@@ -26,5 +28,27 @@ class Settings(BaseSettings):
     transcriptionist_share_bps: int = 2000
     platform_share_bps: int = 1000
 
+    def api_keys_in_use(self) -> dict[str, tuple[str, str]]:
+        """ApiClient name -> (setting name, key). The writer's key only counts while writes are on."""
+        keys = {
+            INTERNAL_ADMIN_CLIENT_NAME: ("internal_api_key", self.internal_api_key),
+            MCP_AGENT_CLIENT_NAME: ("mcp_agent_api_key", self.mcp_agent_api_key),
+        }
+        if self.enable_mcp_writes:
+            keys[MCP_AGENT_WRITER_CLIENT_NAME] = ("mcp_agent_writer_api_key", self.mcp_agent_writer_api_key)
+        return keys
+
 
 settings = Settings()
+
+# The dev defaults above: public knowledge, so never protection for anything real.
+PUBLIC_DEFAULT_SECRETS = frozenset(
+    Settings.model_fields[name].default
+    for name in (
+        "secret_key",
+        "webhook_signing_secret",
+        "internal_api_key",
+        "mcp_agent_api_key",
+        "mcp_agent_writer_api_key",
+    )
+)
