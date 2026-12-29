@@ -25,7 +25,7 @@ along the way — is in [docs/incidents.md](docs/incidents.md),
 uvicorn app.main:app --reload
 
 # Tests
-pytest                              # healthy: 230 passed, 3 skipped (Postgres-only concurrency tests), ~9s
+pytest                              # healthy: 242 passed, 3 skipped (Postgres-only concurrency tests), ~9s
 
 # Lint / type-check / architecture contracts (all run in CI)
 ruff check app/ tests/ alembic/ mcp_server/   # healthy: "All checks passed!"
@@ -208,7 +208,7 @@ changes — real deployments should run `alembic upgrade head` as an explicit
 step instead. (So a local `genpay.db` made by an older `create_all` won't pick
 up a changed table: delete it, or `alembic stamp` its revision and upgrade.) Startup also refuses to boot in `ENV=production` if any secret
 (`SECRET_KEY`, `WEBHOOK_SIGNING_SECRET`, `INTERNAL_API_KEY`, `MCP_AGENT_API_KEY`,
-and `MCP_AGENT_WRITER_API_KEY` while writes are on) is still a `change-me` default.
+and `MCP_AGENT_WRITER_API_KEY` while writes are on) is blank or still a `change-me` default.
 
 ## Testing conventions
 

@@ -68,12 +68,13 @@ def _check_secrets_are_not_defaults() -> None:
     knowledge (it's literally the default in this repo's source). A webhook
     signature or API key check is worthless if the secret it's checked against
     is "change-me" (or another change-me-* default) for everyone who ever cloned this project.
+    A blank one is no better: anyone can sign a webhook with an empty key.
     """
     if settings.env == "production":
-        defaulted = [name for name, value in _default_secrets().items() if value in PUBLIC_DEFAULT_SECRETS]
-        if defaulted:
+        unsafe = [name for name, value in _default_secrets().items() if value.strip() in PUBLIC_DEFAULT_SECRETS | {""}]
+        if unsafe:
             raise RuntimeError(
-                f"Refusing to start in production with default secret(s): {', '.join(defaulted)}. "
+                f"Refusing to start in production with blank or default secret(s): {', '.join(unsafe)}. "
                 "Set them via environment variables."
             )
 
