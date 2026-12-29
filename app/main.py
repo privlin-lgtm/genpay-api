@@ -76,7 +76,7 @@ def _check_secrets_are_not_defaults() -> None:
         if unsafe:
             raise RuntimeError(
                 f"Refusing to start with ENV={settings.env!r} and blank or default secret(s): {', '.join(unsafe)}. "
-                "Set them via environment variables, or set ENV=development for local work."
+                "Set them via environment variables."
             )
 
 
