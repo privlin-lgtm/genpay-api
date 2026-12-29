@@ -48,6 +48,12 @@ Every internal route requires `x-api-key: change-me` (dev default, resolved
 via `app/api/deps.py::require_api_key`); `GET /records` and `GET /archives`
 are the only public routes. Interactive docs at `/docs` once running.
 
+## Limits
+
+- Merging is Paul's call: never merge a pull request or turn on auto-merge.
+- Never push to `master`. Merge commits only, no force-push or rebase.
+- Never read `.env` files.
+
 ## Architecture
 
 Strict layering: `app/api/` → `app/services/` → `app/repositories/` → DB.
@@ -212,6 +218,8 @@ and `MCP_AGENT_WRITER_API_KEY` while writes are on) is blank or still a `change-
 
 ## Testing conventions
 
+- `TEST_DATABASE_URL` must only ever name a scratch database: each test that
+  uses the `client` fixture drops all of the app's tables there, before and after.
 - The suite runs against SQLite *and* a real Postgres 16 CI service
   container on purpose: the atomic-balance `UPDATE` and the idempotency
   claim's transaction behavior were reasoned about in terms of Postgres
