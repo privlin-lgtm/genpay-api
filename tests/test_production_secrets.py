@@ -38,6 +38,14 @@ def test_production_refuses_a_blank_secret(production, monkeypatch, name, blank)
         main._check_secrets_are_not_defaults()
 
 
+def test_production_refuses_a_public_default_with_whitespace_around_it(production, monkeypatch):
+    """A secret file often ends in a newline; the default is no less public for it."""
+    monkeypatch.setattr(settings, "webhook_signing_secret", "change-me\n")
+
+    with pytest.raises(RuntimeError, match="webhook_signing_secret"):
+        main._check_secrets_are_not_defaults()
+
+
 def test_development_still_starts_with_a_blank_secret(monkeypatch):
     monkeypatch.setattr(settings, "env", "development")
     monkeypatch.setattr(settings, "webhook_signing_secret", "")

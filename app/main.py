@@ -67,16 +67,10 @@ def _check_secrets_are_not_defaults() -> None:
     A blank one is no better: anyone can sign a webhook with an empty key.
     """
     if settings.env == "production":
-        defaulted = [name for name, value in _default_secrets().items() if value in _PUBLIC_DEFAULTS]
-        if defaulted:
+        unsafe = [name for name, value in _default_secrets().items() if value.strip() in _PUBLIC_DEFAULTS | {""}]
+        if unsafe:
             raise RuntimeError(
-                f"Refusing to start in production with default secret(s): {', '.join(defaulted)}. "
-                "Set them via environment variables."
-            )
-        blank = [name for name, value in _default_secrets().items() if not value.strip()]
-        if blank:
-            raise RuntimeError(
-                f"Refusing to start in production with blank secret(s): {', '.join(blank)}. "
+                f"Refusing to start in production with blank or default secret(s): {', '.join(unsafe)}. "
                 "Set them via environment variables."
             )
 
