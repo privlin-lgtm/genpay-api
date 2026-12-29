@@ -25,7 +25,7 @@ along the way — is in [docs/incidents.md](docs/incidents.md),
 uvicorn app.main:app --reload
 
 # Tests
-pytest                              # healthy: 248 passed, 3 skipped (Postgres-only concurrency tests), ~9s
+pytest                              # healthy: 250 passed, 3 skipped (Postgres-only concurrency tests), ~9s
 
 # Lint / type-check / architecture contracts (all run in CI)
 ruff check app/ tests/ alembic/ mcp_server/   # healthy: "All checks passed!"
@@ -212,7 +212,7 @@ persistent DB to actually monitor).
 already at the current schema and cannot express renames/backfills/constraint
 changes — real deployments should run `alembic upgrade head` as an explicit
 step instead. (So a local `genpay.db` made by an older `create_all` won't pick
-up a changed table: delete it, or `alembic stamp` its revision and upgrade.) Unless `ENV` is `development` (the default), startup also refuses to boot if any secret
+up a changed table: delete it, or `alembic stamp` its revision and upgrade.) Unless `ENV` is `development`, or unset on SQLite, startup also refuses to boot if any secret
 (`SECRET_KEY`, `WEBHOOK_SIGNING_SECRET`, `INTERNAL_API_KEY`, `MCP_AGENT_API_KEY`,
 and `MCP_AGENT_WRITER_API_KEY` while writes are on) is blank or still a `change-me` default.
 
