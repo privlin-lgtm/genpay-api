@@ -7,7 +7,7 @@ with an empty key passed the signature check, so anyone could forge one.
 import pytest
 
 from app import main
-from app.config import settings
+from app.config import Settings, settings
 from tests.helpers import use_real_secrets
 
 SECRETS = (
@@ -46,8 +46,37 @@ def test_production_refuses_a_public_default_with_whitespace_around_it(productio
         main._check_secrets_are_not_defaults()
 
 
-def test_development_still_starts_with_a_blank_secret(monkeypatch):
-    monkeypatch.setattr(settings, "env", "development")
+@pytest.mark.parametrize("env", ["development", "Development"])
+def test_development_still_starts_with_a_blank_secret(monkeypatch, env):
+    monkeypatch.setattr(settings, "env", env)
     monkeypatch.setattr(settings, "webhook_signing_secret", "")
 
     main._check_secrets_are_not_defaults()
+
+
+@pytest.mark.parametrize("env", ["Production", " production\n", "prod", "staging", ""])
+def test_any_environment_but_development_refuses_unsafe_secrets(production, monkeypatch, env):
+    """The check used to run only for exactly "production", so ENV=prod skipped it silently."""
+    monkeypatch.setattr(settings, "env", env)
+    monkeypatch.setattr(settings, "webhook_signing_secret", "")
+
+    with pytest.raises(RuntimeError, match="webhook_signing_secret"):
+        main._check_secrets_are_not_defaults()
+
+
+@pytest.mark.parametrize(
+    ("database_url", "refused"),
+    [("postgresql+psycopg://db.example/genpay", True), ("sqlite:///./genpay.db", False)],
+    ids=["postgres", "sqlite"],
+)
+def test_unset_env_counts_as_development_only_on_sqlite(monkeypatch, database_url, refused):
+    """A deployment that forgot ENV used to start with the public secrets."""
+    monkeypatch.delenv("ENV")
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setattr(main, "settings", Settings(_env_file=None))
+
+    if refused:
+        with pytest.raises(RuntimeError, match="webhook_signing_secret"):
+            main._check_secrets_are_not_defaults()
+    else:
+        main._check_secrets_are_not_defaults()

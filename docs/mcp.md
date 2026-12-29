@@ -65,7 +65,7 @@ The MCP endpoint has no authentication of its own yet, so it binds to
 ## Auth
 
 The API seeds a dedicated `mcp-agent` `ApiClient`, keyed by `MCP_AGENT_API_KEY`
-(dev default `change-me-mcp`; startup refuses it when `ENV=production`). The
+(dev default `change-me-mcp`; startup refuses it unless `ENV` is `development`, or unset on SQLite). The
 server never holds the `internal-admin` key. A database seeded before this
 client existed gets it on the next API startup.
 
@@ -84,7 +84,7 @@ Off unless **both** flags are on. Either one alone does nothing useful:
 
 | Side | Flag (default `false`) | What it does |
 |---|---|---|
-| API | `ENABLE_MCP_WRITES` | Seeds the `mcp-agent-writer` client with key `MCP_AGENT_WRITER_API_KEY` (dev default `change-me-mcp-writer`, refused in production while the flag is on, and must differ from the other two keys). Off: the client is never seeded, a leftover one is deactivated on the next startup, and `require_api_key` refuses its writes at request time anyway. |
+| API | `ENABLE_MCP_WRITES` | Seeds the `mcp-agent-writer` client with key `MCP_AGENT_WRITER_API_KEY` (dev default `change-me-mcp-writer`, refused unless `ENV` is `development`, or unset on SQLite, while the flag is on, and must differ from the other two keys). Off: the client is never seeded, a leftover one is deactivated on the next startup, and `require_api_key` refuses its writes at request time anyway. |
 | MCP server | `GENPAY_MCP_ENABLE_WRITES` | Registers the three tools below. Off: they aren't registered, so they don't appear in `list_tools`. On: `GENPAY_MCP_WRITER_API_KEY` and a `GENPAY_MCP_TOKEN_SECRET` of 32+ characters are required, or the server refuses to start. |
 
 `mcp-agent-writer` may read, plus exactly `POST /purchase` and

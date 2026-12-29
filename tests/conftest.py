@@ -5,6 +5,8 @@ import os
 # configured DATABASE_URL (validation finding 5; tests/test_test_isolation.py).
 # Requests use the per-test engine below through the get_db override.
 os.environ["DATABASE_URL"] = "sqlite://"
+# The suite uses the change-me secrets, which only development may start with.
+os.environ["ENV"] = "development"
 
 import pytest
 from fastapi.testclient import TestClient

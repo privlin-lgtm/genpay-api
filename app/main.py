@@ -62,6 +62,17 @@ def _check_api_keys_are_usable() -> None:
         )
 
 
+def _is_development() -> bool:
+    """
+    ENV=development, or ENV left unset on SQLite so that `uvicorn app.main:app`
+    works with zero setup. Unset on any other database is more likely a
+    deployment that forgot it, so it doesn't count.
+    """
+    if "env" not in settings.model_fields_set:
+        return settings.database_url.startswith("sqlite")
+    return settings.env.strip().lower() == "development"
+
+
 def _check_secrets_are_not_defaults() -> None:
     """
     Fails startup rather than silently running with a secret that's public
@@ -69,12 +80,14 @@ def _check_secrets_are_not_defaults() -> None:
     signature or API key check is worthless if the secret it's checked against
     is "change-me" (or another change-me-* default) for everyone who ever cloned this project.
     A blank one is no better: anyone can sign a webhook with an empty key.
+    Only development is exempt, so a misspelled ENV is checked, not skipped.
     """
-    if settings.env == "production":
+    if not _is_development():
         unsafe = [name for name, value in _default_secrets().items() if value.strip() in PUBLIC_DEFAULT_SECRETS | {""}]
         if unsafe:
+            env = f"ENV={settings.env!r}" if "env" in settings.model_fields_set else "ENV unset"
             raise RuntimeError(
-                f"Refusing to start in production with blank or default secret(s): {', '.join(unsafe)}. "
+                f"Refusing to start with {env} and blank or default secret(s): {', '.join(unsafe)}. "
                 "Set them via environment variables."
             )
 
