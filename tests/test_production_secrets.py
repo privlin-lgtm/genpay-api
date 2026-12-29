@@ -1,0 +1,45 @@
+"""
+Production must refuse a blank secret, not only the public change-me defaults.
+With WEBHOOK_SIGNING_SECRET blank the app used to start, and a webhook signed
+with an empty key passed the signature check, so anyone could forge one.
+"""
+
+import pytest
+
+from app import main
+from app.config import settings
+from tests.helpers import use_real_secrets
+
+SECRETS = (
+    "secret_key",
+    "webhook_signing_secret",
+    "internal_api_key",
+    "mcp_agent_api_key",
+    "mcp_agent_writer_api_key",
+)
+
+
+@pytest.fixture()
+def production(monkeypatch):
+    """Production with MCP writes on, so all five secrets are checked and valid."""
+    use_real_secrets(monkeypatch)
+    monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setattr(settings, "enable_mcp_writes", True)
+    monkeypatch.setattr(settings, "mcp_agent_writer_api_key", "real-writer-key")
+    main._check_secrets_are_not_defaults()
+
+
+@pytest.mark.parametrize("blank", ["", " \t\n"], ids=["empty", "whitespace"])
+@pytest.mark.parametrize("name", SECRETS)
+def test_production_refuses_a_blank_secret(production, monkeypatch, name, blank):
+    monkeypatch.setattr(settings, name, blank)
+
+    with pytest.raises(RuntimeError, match=name):
+        main._check_secrets_are_not_defaults()
+
+
+def test_development_still_starts_with_a_blank_secret(monkeypatch):
+    monkeypatch.setattr(settings, "env", "development")
+    monkeypatch.setattr(settings, "webhook_signing_secret", "")
+
+    main._check_secrets_are_not_defaults()
